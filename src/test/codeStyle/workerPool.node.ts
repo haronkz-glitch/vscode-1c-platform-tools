@@ -13,6 +13,9 @@ import { allowed, ISSUED, OPEN, REVOKED, UPDATING, usage, type Direct, type Payl
 import type { Prepared, Receipt } from '../../features/codeStyle/workers/dataProtocol';
 import { DataSession, failure } from '../../features/codeStyle/workers/dataSession';
 import { DataOperation } from '../../features/codeStyle/workers/dataOperation';
+import { StoreClient } from '../../features/codeStyle/workers/storeClient';
+import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
+import type { Slice } from '../../features/codeStyle/workers/dataProtocol';
 import type { DataClient } from '../../features/codeStyle/workers/dataClient';
 import type { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
@@ -170,6 +173,166 @@ function storeTicket(ticket: CommitTicket, index: number): Register['tickets'][n
 	const { cancellation, inputProof, project, target, ...facts } = ticket;
 	return { ...facts, index };
 }
+
+
+test('#129: выборочный факт и его компенсация проходят через StoreClient в настоящий Store', { timeout: 15_000 }, async t => {
+	const pool = new WorkerPool(workerEntry, 1, undefined, path.join(path.dirname(workerEntry), 'dispatcher.js'));
+	const registry = new RuleRegistry();
+	registry.register(require(fixture));
+	const store = new StoreClient(workerEntry, pool.dispatcher!, registry, new Uint8Array(32));
+	t.after(async () => { store.dispose(); await pool.dispose(); });
+	await store.ready();
+	const worker = store.worker!, generation = store.storeGeneration, key = task.project.key;
+	const root = canonicalFileUri(pathToFileURL(path.resolve('Configuration.xml')).href);
+	const file = canonicalFileUri(pathToFileURL(path.resolve('Catalogs', 'Cars.xml')).href);
+	const change = { projectKey: key, root, kind: 'Catalog', name: 'catalog.cars', key: 'catalog/cars' };
+	const list = { uri: root, sourceKey: task.target.sourceKey, kind: 'Catalog', objects: [] };
+	let version = 'root-1', step = 0, operation = 0;
+	const lists: string[] = [], lookups: (string | undefined)[][] = [];
+	const slice = { get version() { return version; }, complete: true,
+		list: (kind: string) => { lists.push(kind); return kind === list.kind ? list : undefined; },
+		lookup: (name?: string, id?: string) => { lookups.push([name, id]); return []; } };
+	store.setRuleRevisions(key, { [ref.id]: settings.revision });
+	const open = (runId: string, sequence: number) => ({ project: task.project, projectKey: key, runId, sequence,
+		projectGeneration: store.projectGeneration(key), checkScopeRevision: store.checkScope(key).revision,
+		sourceScopeRevision: store.sourceScope.snapshot(key).revision });
+	const visible = async () => (await store.getIssues({ projectKey: key, status: 'current' })).map(i => i.message).sort();
+	// Seed existing bases via ordinary Store registration. Rule execution is covered by the workspace scenario.
+	async function seed() {
+		const sequence = ++step, runId = 'inventory-' + sequence;
+		await store.openRun(open(runId, sequence), store.storeGeneration);
+		try {
+			for (const name of ['reader', 'neighbor']) {
+				const targetUri = canonicalFileUri(pathToFileURL(path.resolve(name + '.bsl')).href);
+				const target = { ...task.target, targetKey: name, uri: targetUri };
+				const deps = name === 'reader' ? [{ uri: root, generation: store.fileGeneration(root), version, inventory: true as const,
+					usages: [{ reason: 'kind' as const, kind: list.kind, local: true as const }] }] : [];
+				const ticket = store.ticket({ project: task.project, target, projectKey: key, runId, sequence,
+					ruleId: ref.id, ruleDefinitionRevision: ref.definitionRevision, settingsRevision: settings.revision,
+					area: settings.area, category: settings.category, severity: settings.severity, cancellation: never, sourceVersion: '1' });
+				const issue = { id: name, message: name, ruleId: ref.id, area: settings.area, category: settings.category,
+					severity: settings.severity, projectKey: key, sourceKey: target.sourceKey, targetKey: name, sourceKind: target.sourceKind,
+					sourceVersion: '1', location: { uri: targetUri, range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } };
+				const files = new Map([[targetUri, { value: '1', generation: store.fileGeneration(targetUri) }]]);
+				for (const dep of deps) { files.set(dep.uri, { value: dep.version, generation: dep.generation }); }
+				await store.register({ type: 'register', operationId: ++operation, storeGeneration: store.storeGeneration,
+					task: { runId, target, targetUri, sourceVersion: '1', rules: [] }, tickets: [storeTicket(ticket, 0)],
+					local: [{ ruleId: ref.id, status: 'completed', issues: [issue], sourceVersion: '1', dependencies: deps,
+						projections: deps.length ? [list] : undefined }],
+					inputs: { targetUri, ready: true, files }, flags: new SharedArrayBuffer(8), prefetched: [] });
+			}
+		} finally { store.discardRun(runId); }
+		assert.deepEqual(await visible(), ['neighbor', 'reader']);
+		assert.equal(await store.needsInventory(change), true);
+	}
+	type Fact = { method: string; args: unknown[]; key: string; storeGeneration: number; revision: number; clock: Int32Array };
+	const sent: Fact[] = [], rejected: string[] = [], warnings: string[] = [];
+	t.mock.method(console, 'warn', (...parts: unknown[]) => { warnings.push(parts.join(' ')); });
+	let rejectNext = 0;
+	const post = worker.postMessage.bind(worker);
+	t.mock.method(worker, 'postMessage', (...args: Parameters<Worker['postMessage']>) => {
+		const [message] = args;
+		if (message.type === 'fact' && ['invalidateDescriptor', 'confirm', 'invalidateUri'].includes(message.method)) {
+			sent.push(message);
+			if (rejectNext > 0) {
+				rejectNext--;
+				try { return post({ ...message, uncloneableProbe() {} }); }
+				catch (err) { rejected.push((err as Error).name); throw err; }
+			}
+		}
+		return post(...args);
+	});
+	await seed();
+	store.invalidateDescriptor(file, { ...change, current: slice });
+	assert.deepEqual(await visible(), ['neighbor', 'reader']);
+	const dto = (sent[0].args[1] as { current: Slice }).current;
+	assert.deepEqual([dto.version, dto.complete, [...dto.lists], [...dto.names], [...dto.keys]], [
+		version, true, [[list.kind, list]], [[change.name, []]], [[change.key, []]],
+	]);
+	assert.deepEqual(lists.splice(0), [list.kind]);
+	assert.deepEqual(lookups.splice(0), [[change.name, undefined], [undefined, change.key]]);
+	const confirm = await store.rootConfirmation(root, key);
+	assert.ok(confirm);
+	assert.deepEqual(confirm.kinds, [list.kind]);
+	version = 'root-2';
+	confirm({ ...slice, complete: false });
+	assert.deepEqual(await visible(), ['neighbor', 'reader']);
+	assert.equal(store.knownSourceVersion(root), version);
+	const rootDto = sent.at(-1)!.args[1] as Slice;
+	assert.deepEqual([rootDto.complete, [...rootDto.lists.keys()], [...rootDto.names], [...rootDto.keys]], [false, [list.kind], [], []]);
+	assert.deepEqual(lists.splice(0), [list.kind]);
+	assert.deepEqual(lookups.splice(0), []);
+
+	// Last known-empty list was equal; a selected but unconfirmed list must revoke that reader.
+	store.invalidateDescriptor(file, { ...change, current: { ...slice, list: () => undefined } }, 'remove');
+	const removed = sent.at(-1)!;
+	assert.equal(removed.args[2], 'remove');
+	assert.deepEqual([...(removed.args[1] as { current: Slice }).current.lists], [[list.kind, undefined]]);
+	assert.deepEqual(await visible(), ['neighbor']);
+	await seed();
+
+	for (const source of ['descriptor', 'root'] as const) {
+		if (source === 'root') { await seed(); }
+		const applyRoot = source === 'root' && await store.rootConfirmation(root, key);
+		if (source === 'root') { assert.ok(applyRoot); }
+		const uri = source === 'root' ? root : file, before = store.fileGeneration(uri);
+		const release = store.hold(new Set([key]));
+		const start = sent.length;
+		try {
+			rejectNext = 1;
+			if (applyRoot) { applyRoot(slice); } else { store.invalidateDescriptor(file, { ...change, current: slice }, 'dependencies'); }
+		} finally { release(); }
+		const attempts = sent.slice(start);
+		assert.equal(attempts.length, 2);
+		const [first, fallback] = attempts;
+		assert.deepEqual([first.key, fallback.key, first.storeGeneration, fallback.storeGeneration], [key, key, generation, generation]);
+		assert.equal(first.clock, fallback.clock);
+		assert.equal(first.revision, fallback.revision);
+		assert.equal(Atomics.load(first.clock, 0), first.revision + 1, 'Последняя ревизия принадлежит release');
+		assert.equal(Atomics.load(first.clock, 1), 0);
+		assert.deepEqual([first.method, fallback.method], source === 'root' ? ['confirm', 'invalidateUri'] : ['invalidateDescriptor', 'invalidateDescriptor']);
+		if (source === 'descriptor') {
+			const [id, safe, mode] = fallback.args;
+			assert.deepEqual([id, mode], [file, 'dependencies']);
+			assert.ok(safe && typeof safe === 'object' && !('current' in safe));
+			assert.deepEqual({ contentOnly: undefined, ...safe }, { ...change, contentOnly: undefined, uncertain: true });
+		} else { assert.equal(fallback.args[0], root); }
+		assert.equal(store.fileGeneration(uri), before + 1);
+		assert.deepEqual(await visible(), ['neighbor'], 'Позднейший барьер не может скрыть утерянную инвалидацию');
+	}
+	assert.deepEqual(rejected, ['DataCloneError', 'DataCloneError']);
+	assert.equal(warnings.filter(line => /transport.*fallback/i.test(line)).length, 2);
+	await seed();
+	const before = sent.length, previous = store.fileGeneration(file);
+	store.invalidateDescriptor(file, { ...change, current: { ...slice, list() { throw new Error('bad projection'); } } }, 'remove');
+	assert.equal(sent.length, before + 1, 'Unpackable source is rejected before reserving the conservative fact');
+	assert.equal(store.fileGeneration(file), previous + 1);
+	assert.equal(sent[before].args[2], 'remove');
+	assert.deepEqual(await visible(), ['neighbor']);
+	assert.equal(warnings.filter(line => /pack.*fallback/i.test(line)).length, 1);
+	await seed();
+	const page = { kind: 'issues', filter: { projectKey: key, status: 'current' }, fields: ['id'], page: { limit: 1 } } as const;
+	const first = await store.read(page);
+	assert.equal(first.total, 2);
+	assert.ok(first.next);
+	const next = { ...page, page: { limit: 1, after: first.next } };
+	assert.equal((await store.read(next)).rows.length, 1);
+	const states: boolean[] = [], sub = store.onAvailability(value => states.push(value));
+	try {
+		rejectNext = 2;
+		store.invalidateDescriptor(file, { ...change, current: slice }, 'remove');
+		await store.ready();
+		assert.deepEqual(rejected, Array(4).fill('DataCloneError'));
+		assert.deepEqual(states, [false, true]);
+		assert.notEqual(store.worker, worker);
+		assert.equal(store.storeGeneration, generation + 1);
+		assert.deepEqual(await visible(), []);
+		await assert.rejects(store.openRun(open('lost-run', ++step), generation), /недоступно/);
+		await assert.rejects(store.read(next), /Метка чтения Store устарела/);
+		await seed();
+		await assert.rejects(store.read(next), /Метка чтения Store устарела/);
+	} finally { sub.dispose(); }
+});
 
 test('#94 A2/A3: Store ждёт факты по разным портам и скрывает устаревший результат до применения ревизии',
 	{ timeout: 15_000 }, async t => {

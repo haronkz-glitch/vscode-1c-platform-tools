@@ -8,6 +8,7 @@ import { renameSync } from 'node:fs';
 import * as os from 'node:os';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { readTreeDisk } from '../../features/codeStyle/sources/metadata/treeDisk';
+import type { Reply, Slice } from '../../features/codeStyle/workers/dataProtocol';
 import { DataClient } from '../../features/codeStyle/workers/dataClient';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
@@ -203,10 +204,13 @@ suite('Code Style: метаданные', () => {
 		const entry = fixturePath('..', '..', '..', 'out/codeStyle/worker.js');
 		const pool = new WorkerPool(entry, 1, undefined, path.join(path.dirname(entry), 'dispatcher.js'));
 		const data = pool.data = new DataClient(createMockExtensionContext(e.root), entry, pool.dispatcher!, store);
-		const requests: (readonly string[] | undefined)[] = [];
+		const requests = new Map<number, readonly string[]>(), replies: Slice[] = [];
+		const receive = (msg: Reply) => {
+			if (msg.type === 'reply' && requests.has(msg.id) && msg.value && 'lists' in msg.value) { replies.push(msg.value); }
+		};
 		const send = data.send.bind(data);
 		data.send = message => {
-			if (message.type === 'call' && message.command.type === 'slice') { requests.push(message.command.kinds); }
+			if (message.type === 'call' && message.command.type === 'slice') { requests.set(message.id, message.command.kinds); }
 			send(message);
 		};
 		const rules = ['mixed', 'modules', 'empty', 'copy'].map(id => rule(id, {
@@ -238,6 +242,7 @@ suite('Code Style: метаданные', () => {
 		try {
 			await seed();
 			data.project(project);
+			data['worker']!.on('message', receive);
 			data.send({ type: 'environment', key: project.key, value: { runtime, stamp: 1, support: true, storage: e.root } });
 			const { pairs } = await check(1);
 			assert.deepStrictEqual(pairs.map(p => [p.ruleId, p.status, p.error]),
@@ -255,8 +260,26 @@ suite('Code Style: метаданные', () => {
 			store.bumpInventory(project.key);
 			const slice = await data.slice(project, source, store.inventoryRevision(project.key), token,
 				await versions.persistedVersion(root), confirm.kinds);
-			assert.deepStrictEqual(requests.map(kinds => kinds?.slice().sort()), [['CommonModule', 'Document']]);
+			assert.deepStrictEqual([...requests.values()].map(kinds => kinds.slice().sort()), [['CommonModule', 'Document']]);
 			assert.deepStrictEqual(slice.list('Document')?.objects, []);
+			assert.deepStrictEqual(replies.map(r => [[...r.lists.keys()].sort(), [...r.names], [...r.keys]]), [
+				[['CommonModule', 'Document'], [], []],
+			]);
+			const member = slice.list('CommonModule')!.objects[0], name = 'commonmodule.absent';
+			const selected = await data.slice(project, source, store.inventoryRevision(project.key), token, undefined,
+				['CommonModule'], { name, key: member.targetKey });
+			assert.deepStrictEqual([...requests.values()].map(kinds => kinds.slice().sort()), [['CommonModule', 'Document'], ['CommonModule']]);
+			assert.equal(replies.length, 2);
+			const narrow = replies[1];
+			assert.deepStrictEqual([[...narrow.lists.keys()], [...narrow.names], [...narrow.keys.keys()]], [
+				['CommonModule'], [[name, []]], [member.targetKey],
+			]);
+			const candidates = selected.lookup(undefined, member.targetKey);
+			assert.equal(candidates.length, 1);
+			assert.deepStrictEqual(JSON.parse(candidates[0]).slice(0, 3), [source.key, member.targetKey, 'CommonModule.Test']);
+			assert.deepStrictEqual(selected.lookup(name, member.targetKey), []);
+			assert.strictEqual(selected.coversLookup?.(name), true);
+			assert.strictEqual(selected.coversLookup?.('commonmodule.other', member.targetKey), false);
 			assert.deepStrictEqual(confirm({ ...slice, complete: false }).map(p => p.ruleId), ['mixed']);
 			assert.deepStrictEqual(store.getIssues().map(i => i.ruleId).sort(), ['copy', 'empty', 'modules']);
 			const next = store.rootConfirmation(root, project.key)!;
@@ -265,7 +288,7 @@ suite('Code Style: метаданные', () => {
 				? { ...document, objects: [{ ...slice.list('CommonModule')!.objects[0], kind }] } : undefined });
 			// The mixed rule is still stale from the previous change and remains indexed.
 			assert.deepStrictEqual(changed.map(p => p.ruleId).sort(), ['copy', 'empty', 'mixed', 'modules']);
-		} finally { await data.dispose(); await pool.dispose(); }
+		} finally { data['worker']?.off('message', receive); await data.dispose(); await pool.dispose(); }
 	});
 
 	async function fiveSources() {

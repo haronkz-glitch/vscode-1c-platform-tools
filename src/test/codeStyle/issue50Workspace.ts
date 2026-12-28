@@ -27,6 +27,30 @@ import { loadSubject } from './loadSubject';
 import { queryModule, rangeText } from './queryNameFixture';
 import { metadataRuntime } from './roleRightsFormats';
 
+/** Invoke the real MCP command, including project selection and the wait:true envelope. */
+export async function issueChannel(service: CodeStyleService, root: string) {
+	const handlers = new Map<string, (options: CommandExecutionOptions) => Promise<StructuredCommandResult>>();
+	const registration = await loadSubject<typeof channelCommands>('actions/registerCodeStyleCommands.ts', {
+		vscode: { ...vscode, commands: { registerCommand(id: string, callback: typeof handlers extends Map<string, infer F> ? F : never) {
+			handlers.set(id, callback);
+			return new vscode.Disposable(() => { handlers.delete(id); });
+		} } },
+		'../../../shared/workspaceProjects': { currentRoot: () => root }, '../../../shared/workspaceTrust': trust,
+		'./issuesResponse': issuesResponse, './json': json,
+	});
+	const commands = registration.registerCodeStyleCommands(service);
+	return {dispose: () => commands.dispose(), async list(params: Record<string, unknown>) {
+		const response = await handleExecuteCommand({ id: 'code-style-issues', method: 'executeCommand' }, {
+			commandId: '1c-platform-tools.codeStyle.getIssues', projectPath: root,
+			args: [{ wait: true, params: { action: 'listIssues', ...params } }],
+		}, { projects: workspaceProjectsSource(), executeCommand: async (command, options) => handlers.get(command)!(options as CommandExecutionOptions) });
+		assert.equal(response.error, undefined);
+		const channel = response.result as { ok: boolean; commandResult: StructuredCommandResult };
+		assert.equal(channel.ok, true);
+		return channel.commandResult;
+	}};
+}
+
 export async function verifyCompositeRuleWorkspace(jar: string) {
 	const e = await environment();
 	const root = e.dir;
@@ -62,26 +86,11 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 		service = new CodeStyleService(context, new WorkerPool(fixturePath('..', '..', '..', 'out', 'codeStyle', 'worker.js')), true);
 		loader = new UserRuleLoader(new UserRuleStorage(context.globalStorageUri), service);
 		tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
-		const handlers = new Map<string, (options: CommandExecutionOptions) => Promise<StructuredCommandResult>>();
-		const registration = await loadSubject<typeof channelCommands>('actions/registerCodeStyleCommands.ts', {
-			vscode: { ...vscode, commands: { registerCommand(id: string, callback: typeof handlers extends Map<string, infer F> ? F : never) {
-				handlers.set(id, callback);
-				return new vscode.Disposable(() => { handlers.delete(id); });
-			} } },
-			'../../../shared/workspaceProjects': { currentRoot: () => root }, '../../../shared/workspaceTrust': trust,
-			'./issuesResponse': issuesResponse, './json': json,
-		});
-		commands = registration.registerCodeStyleCommands(service);
+		const channel = commands = await issueChannel(service, root);
 		const mcp = async () => {
-			const response = await handleExecuteCommand({ id: 'issue50', method: 'executeCommand' }, {
-				commandId: '1c-platform-tools.codeStyle.getIssues', projectPath: root,
-				args: [{ wait: true, params: { action: 'listIssues', detail: 'full', filters: { ruleIds: [id] } } }],
-			}, { projects: workspaceProjectsSource(), executeCommand: async (command, options) => handlers.get(command)!(options as CommandExecutionOptions) });
-			assert.equal(response.error, undefined);
-			const channel = response.result as { ok: boolean; commandResult: StructuredCommandResult };
-			assert.equal(channel.ok, true);
-			assert.equal(channel.commandResult.success, true, JSON.stringify(channel.commandResult));
-			const { result } = channel.commandResult.data as { result: { status: string;
+			const commandResult = await channel.list({ detail: 'full', filters: { ruleIds: [id] } });
+			assert.equal(commandResult.success, true, JSON.stringify(commandResult));
+			const { result } = commandResult.data as { result: { status: string;
 				items: readonly { message: string; range: { start: { line: number; column: number } } }[] } };
 			assert.equal(result.status, 'ready', JSON.stringify(result));
 			return result.items;

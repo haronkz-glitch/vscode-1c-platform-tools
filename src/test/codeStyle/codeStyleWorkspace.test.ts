@@ -30,6 +30,7 @@ import { messageProviderMetadata } from './task119Fixtures';
 import { verifyTask119Import } from './task119Import.test';
 import { verifyCallLoopImports } from './callLoopRules111Import.test';
 import { verifyComplexBlockCommentsImport } from './complexBlockComments109Import.test';
+import { inventorySaveCiOptIn, verifyInventorySave } from './task129Workspace';
 import { verifyCompositeRuleWorkspace } from './issue50Workspace';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
@@ -106,6 +107,14 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await stopMdSparrowResidents();
 			if (storage) { await cleanupTestWorkspace(storage); }
 		}
+	});
+
+	test('#129 T6: сохранение XML заимствованного документа и BSL в режиме changes', async function () {
+		const jar = process.env.MD_SPARROW_JAR;
+		const hosted = !jar && await inventorySaveCiOptIn();
+		if (!jar && !hosted) { this.skip(); }
+		this.timeout(120_000);
+		await verifyInventorySave(jar, hosted);
 	});
 
 	test('ID-050-05-0002: BSL, метаданные, установленное правило, дерево, MCP и Problems', async function () {

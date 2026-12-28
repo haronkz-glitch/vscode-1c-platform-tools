@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" version="2.21">
+	<Document uuid="00000000-0000-4000-8000-000000000004">
+		<InternalInfo>
+			<xr:PropertyState><xr:Property>ObjectModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState>
+			<xr:PropertyState><xr:Property>ManagerModule</xr:Property><xr:State>Extended</xr:State></xr:PropertyState>
+		</InternalInfo>
+		<Properties><ObjectBelonging>Adopted</ObjectBelonging><Name>Sale</Name></Properties>
+		<ChildObjects/>
+	</Document>
+</MetaDataObject>

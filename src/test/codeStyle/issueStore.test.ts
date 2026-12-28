@@ -3,6 +3,7 @@ import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs'
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import syncFs from 'node:fs';
 import type { Usage, ListProjection } from '../../features/codeStyle/contracts/inputs';
+import { packDescriptor, unpackDescriptor, unpackInventorySlice } from '../../features/codeStyle/workers/inventorySlice';
 import { inventoryChange } from '../../features/codeStyle/sources/project/metadataFilePaths';
 import * as assert from 'node:assert';
 import fs from 'node:fs/promises';
@@ -257,6 +258,28 @@ suite('Code Style: хранилище', () => {
 		store.removeRule('test-b', true);
 		store.removeRule('test-a', true);
 		assert.strictEqual(store.needsInventory(change), false);
+	});
+
+	test('#129: совпавший ключ не доказывает пустой lookup по непереданному имени', async () => {
+		const { store } = e, { source, version, ticket } = await observed();
+		const file = path.join(e.dir, 'Catalogs', 'Cars.xml'), change = inventoryChange(source, file)!;
+		const lookups = [['known', change.name, change.key], ['other-name', 'catalog.other', change.key],
+			['neighbor', 'catalog.unrelated', 'unrelated-key']] as const;
+		store.setRuleRevisions(e.project.key, Object.fromEntries(lookups.map(([id]) => [id, 'r1'])));
+		for (const [id, name, key] of lookups) {
+			assert.ok(await store.commit(await ticket(id, [{ reason: 'lookup', name, key, candidates: [], complete: true }]), [e.issue(id, id)]));
+		}
+		// Decode at Data→Host then re-pack Host→Store; absence in a partial map is not a checked [].
+		const current = unpackInventorySlice({ version, complete: true, lists: new Map([[change.kind, undefined]]),
+			names: new Map([[change.name, []]]), keys: new Map([[change.key, ['key candidate']]]) });
+		const roundTrip = unpackDescriptor(packDescriptor({ ...change, current }));
+		assert.equal(roundTrip.current?.coversLookup?.('catalog.other', change.key), false);
+		assert.deepStrictEqual(roundTrip.current?.lookup(change.name, change.key), []);
+		assert.deepStrictEqual(roundTrip.current?.lookup(undefined, change.key), ['key candidate']);
+		assert.deepStrictEqual(store.invalidateDescriptor(fileUri(file), roundTrip).map(p => p.ruleId), ['other-name']);
+		assert.deepStrictEqual(store.getIssues().map(i => i.ruleId).sort(), ['known', 'neighbor']);
+		const missing = unpackDescriptor(packDescriptor({ ...change, name: 'catalog.other', current }));
+		assert.equal(missing.current?.coversLookup?.('catalog.other'), false, 'Uncovered lookup не становится проверенным [] при переупаковке');
 	});
 
 	for (const kind of ['CommonAttribute', 'DefinedType', 'ChartOfCharacteristicTypes']) {

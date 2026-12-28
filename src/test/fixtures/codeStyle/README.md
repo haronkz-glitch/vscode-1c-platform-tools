@@ -29,3 +29,5 @@ Only the headers and an empty body are needed: keep method kind, export, paramet
 arity, defaults, and `Знач`/by-reference semantics. Collection parameter names are anonymized.
 The Designer / EDT projects in the B4 scenario reuse the real metadata layout conventions of
 the #111 integration fixture and the pinned release cache of #115.
+
+- **task129/Sale.xml**: минимальный обезличенный Designer-дескриптор заимствованного документа. Сохранены оба реальных состояния `InternalInfo/xr:PropertyState` (ObjectModule и ManagerModule, Extended) из [открытого экспорта](https://github.com/itrous/bsl-analyzer/blob/4e595548285746e10c2fe4386ada5ac434d80a34/crates/bsl-metadata/fixtures/rename/carrier-corpus/extension/Documents/BA095Document.xml#L25-L35); UUID и имя заменены, остальное исключено.

@@ -354,6 +354,28 @@ suite('Code Style: события', () => {
 			}
 			assert.strictEqual(slices, 2);
 			assert.ok(!events.isReadingFile(project.key));
+			if (operation !== 'create') {
+				// A Store query can reject after the filesystem operation succeeded. It is not a read failure.
+				assert.ok(await e.store.commit({ ...await ticket(2), dependencies }, [e.issue()]));
+				const file = vscode.Uri.file(path.join(e.dir, 'Documents', 'Three.xml'));
+				const id = identity.canonicalFileUri(file.toString());
+				const observe = mock.method(e.store, 'invalidateDescriptor');
+				const coverage = mock.method(e.store, 'invalidateFileCoverage');
+				const refusal = mock.method(e.store, 'needsInventory', async () => { throw new Error('Store unavailable'); });
+				try {
+					if (operation === 'delete') { await events['deleted'](file); }
+					else { await events['changedFile'](file); }
+					assert.equal(refusal.mock.callCount(), 1);
+					assert.equal(slices, 2, 'No refinement after refused reader discovery');
+					assert.deepEqual(observe.mock.calls.map(({ arguments: [uri, change, mode] }) =>
+						[uri, change.kind, change.uncertain, change.current, mode]),
+						[[id, 'Document', true, undefined, operation === 'delete' ? 'remove' : 'file']]);
+					assert.ok(coverage.mock.callCount() > 0);
+					assert.ok(!coverage.mock.calls.some(call => call.arguments[5]?.code === 'sourceReadFailed'));
+					assert.deepEqual(e.store.getIssues().map(issue => issue.id), ['text']);
+					assert.ok(!events.isReadingFile(project.key));
+				} finally { refusal.mock.restore(); coverage.mock.restore(); observe.mock.restore(); }
+			}
 		});
 	}
 
