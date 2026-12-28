@@ -17,7 +17,7 @@ import { StoreClient } from '../../features/codeStyle/workers/storeClient';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
 import type { Slice } from '../../features/codeStyle/workers/dataProtocol';
 import type { DataClient } from '../../features/codeStyle/workers/dataClient';
-import type { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
+import { TargetInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { WorkerPool, type WorkerMeasurement } from '../../features/codeStyle/workers/workerPool';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { Assigned, FailedReceipt, Packet, ReceiptMessage, Register, StorePeer, StoreRead, StoreUpdate } from '../../features/codeStyle/workers/storeProtocol';
@@ -26,7 +26,8 @@ import type { DispatchMessage } from '../../features/codeStyle/workers/dispatche
 import { KnownBatch } from '../../features/codeStyle/core/requests/knownBatch';
 import { validRequest } from '../../features/codeStyle/workers/workerProtocol';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
-import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, projectKeyOf } from '../../features/codeStyle/core/identity';
+import { ChangedTargets } from '../../features/codeStyle/core/checkScope';
 import { checkCancellation } from '../../features/codeStyle/core/sourceError';
 import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
 import { sourceRoots } from '../../features/codeStyle/sources/project/sourcePaths';
@@ -288,7 +289,7 @@ test('#129: выборочный факт и его компенсация пр�
 		assert.deepEqual([first.key, fallback.key, first.storeGeneration, fallback.storeGeneration], [key, key, generation, generation]);
 		assert.equal(first.clock, fallback.clock);
 		assert.equal(first.revision, fallback.revision);
-		assert.equal(Atomics.load(first.clock, 0), first.revision + 1, 'Последняя ревизия принадлежит release');
+		assert.equal(Atomics.load(first.clock, 0), first.revision, 'Снятие временной ограды не изменяет ревизию');
 		assert.equal(Atomics.load(first.clock, 1), 0);
 		assert.deepEqual([first.method, fallback.method], source === 'root' ? ['confirm', 'invalidateUri'] : ['invalidateDescriptor', 'invalidateDescriptor']);
 		if (source === 'descriptor') {
@@ -316,7 +317,29 @@ test('#129: выборочный факт и его компенсация пр�
 	assert.equal(first.total, 2);
 	assert.ok(first.next);
 	const next = { ...page, page: { limit: 1, after: first.next } };
-	assert.equal((await store.read(next)).rows.length, 1);
+	const originalPage = await store.read(next);
+	assert.equal(originalPage.rows.length, 1);
+	// The fixed-cursor reply left Store before an unrelated candidate was ruled out.
+	// Place the hold just before StoreClient receives it. R and the control query must remain usable.
+	const replyId = store['serial'] + 1;
+	let release: (() => void) | undefined, entered!: () => void, delivered = false;
+	const held = new Promise<void>(resolve => { entered = resolve; });
+	const beforeDelivery = (msg: { type: string; id?: number }) => {
+		if (msg.type === 'response' && msg.id === replyId) {
+			release = store.hold(new Set([key]));
+			entered();
+		}
+	};
+	worker.prependListener('message', beforeDelivery);
+	const replay = store.read(next).then(answer => { delivered = true; return answer; });
+	try {
+		await Promise.race([held, replay.then(() => { throw new Error('Hold did not intercept fixed page'); })]);
+		const control = store.prepareSelection({ kind: 'directory', file: path.resolve('unrelated-empty') });
+		try { assert.deepEqual([...(await control.resolve()).uris], []); } finally { control.dispose(); }
+		assert.equal((await store.read({ ...page, filter: { projectKey: 'independent' } })).total, 0);
+		assert.equal(delivered, false);
+	} finally { worker.off('message', beforeDelivery); release?.(); }
+	assert.deepEqual(await replay, originalPage, 'The same cursor remains valid after a version-neutral hold');
 	const states: boolean[] = [], sub = store.onAvailability(value => states.push(value));
 	try {
 		rejectNext = 2;
@@ -334,6 +357,124 @@ test('#129: выборочный факт и его компенсация пр�
 	} finally { sub.dispose(); }
 });
 
+test('#131 A4: смена Git-области освобождает четыре Compute, ожидающие Host, в обоих порядках отмены',
+	{ timeout: 25_000 }, async t => {
+	const pool = new WorkerPool(workerEntry, 4, undefined, path.join(path.dirname(workerEntry), 'dispatcher.js')), dispatcher = pool.dispatcher!;
+	const registry = new RuleRegistry();
+	registry.register(require(fixture));
+	const store = new StoreClient(workerEntry, dispatcher, registry, new Uint8Array(32));
+	pool.storeClient = store;
+	t.after(async () => { store.dispose(); await pool.dispose(); });
+	await store.ready(); await pool.start();
+	const root = await tempDir(t), key = projectKeyOf(root);
+	const project = { ...task.project, root, key, layout: { ...task.project.layout,
+		configuration: { dir: root, name: 'Base', format: 'designer' as const, isExtension: false } } };
+	t.mock.method(sourcePlatform, 'directories', () => new Set<string>());
+	const source = sourceRoots(project)[0];
+	const latch = () => {
+		let resolve!: () => void;
+		const promise = new Promise<void>(r => { resolve = r; });
+		return { promise, resolve };
+	};
+	const related = canonicalFileUri(pathToFileURL(path.join(root, 'Helper.bsl')).href);
+	const rule = { ...ref, settings: { ...settings, options: { related } } };
+	store.setRuleRevisions(key, { [rule.id]: settings.revision });
+	let sequence = 0;
+	const begin = async () => {
+		const runId = 'scope-' + ++sequence;
+		await store.openRun({ project, projectKey: key, runId, sequence,
+			projectGeneration: store.projectGeneration(key), checkScopeRevision: store.checkScope(key).revision,
+			sourceScopeRevision: store.sourceScope.snapshot(key).revision }, store.storeGeneration);
+		return runId;
+	};
+	const targets = Array.from({ length: 4 }, (_, i) => ({ ...task.target, projectKey: key, sourceKey: source.key, sourceRoot: root, targetKey: 'bsl-' + i,
+		uri: canonicalFileUri(pathToFileURL(path.join(root, 'Module' + i + '.bsl')).href), sourceVersion: '1' }));
+	const batch = (runId: string) => {
+		const control = cancellation(), flags: Int32Array[] = [], ids: number[] = [];
+		const reads = targets.map(() => latch());
+		const release = latch();
+		const operations = targets.map((target, i) => dispatcher.run('bsl', 12, never, Symbol(), async id => {
+			const targetUri = target.uri, facts = new TargetInputs(project, target, uri => store.fileGeneration(uri));
+			facts.initialFacts();
+			const data = new DataOperation({ register() {}, close() {} } as unknown as DataClient,
+				project, target, id!, runId, facts, [allowed(rule)], control.token, () => control.token);
+			const ticket = store.ticket({ project, target, projectKey: key, sequence, runId, ruleId: rule.id,
+				ruleDefinitionRevision: rule.definitionRevision, area: settings.area, category: settings.category,
+				severity: settings.severity, settingsRevision: settings.revision, sourceVersion: '1', cancellation: control.token });
+			data.plan = { storeGeneration: store.storeGeneration, tickets: [storeTicket(ticket, 1)], local: [] };
+			data.hostReads = () => ({ requested: [{ uri: related, generation: facts.generation(related) }], missing: [] });
+			flags[i] = data.flags; ids[i] = id!;
+			try {
+				await pool.execute({ ...task, project, target, targetUri, runId, rules: [rule] }, control.token, () => control.token,
+					async (_ruleId, request) => {
+						if (request.kind === 'resolveLocations' && request.uris.length === 1 && request.uris[0] === related) { return [[related, related]]; }
+						if (request.kind !== 'readRelated' || request.uri !== related) { throw new Error('Unexpected source request'); }
+						facts.known(related, '1');
+						reads[i].resolve(); await release.promise;
+						return { ...snapshot, text: runId, uri: related };
+					}, id, data);
+			} finally { data.dispose(); facts.dispose(); }
+		}, store.storeGeneration));
+		const done = Promise.allSettled(operations);
+		const reading = Promise.race([Promise.all(reads.map(r => r.promise)), done.then(outcomes => {
+			throw new Error('Expected four pending Host reads: ' + outcomes.map(o => o.status === 'rejected' ? String(o.reason) : o.status).join('; '));
+		})]);
+		return { done, reading, flags, ids, release: release.resolve, cancel: control.cancel };
+	};
+	const gate = () => dispatcher.run('bsl', 1, never, Symbol(), async () => {}, store.storeGeneration);
+	const original = pool['slots'].map(slot => slot.instance!.worker.threadId).sort((a, b) => a - b);
+	const successful = async (runId: string, work: ReturnType<typeof batch>) => {
+		work.release();
+		assert.deepEqual(await work.done, targets.map(() => ({ status: 'fulfilled', value: undefined })));
+		const scan = await store.fence({ scan: { runId, projectKey: key, pairs: [], errors: [], registryRevision: registry.registryRevision, checkScopeRevision: store.checkScope(key).revision,
+			requested: { projectRoot: root, mode: 'partial', targetKeys: targets.map(t => t.targetKey) } },
+			outcome: { cancelled: false, enumerateComplete: true, inventoryCurrent: true, missing: 0, unsupported: false, inventoryCount: 4 },
+			included: new Set(targets.map(t => t.targetKey)), retain: new Map(), reconcile: [], coverage: [] }, sequence);
+		assert.deepEqual([scan.status, scan.complete, scan.issues, scan.errors], ['completed', true, 4, []], JSON.stringify(scan));
+		const rows = await store.getIssues({ projectKey: key, ruleId: rule.id, status: 'current' });
+		assert.deepEqual(rows.map(row => JSON.parse(row.message).threadId).sort((a, b) => a - b), original);
+		assert.deepEqual(rows.map(row => JSON.parse(row.message).tag), targets.map(() => runId));
+		assert.deepEqual(work.flags.map(flag => Atomics.load(flag, 0)), [0, 0, 0, 0], 'Normal completion is not cancellation');
+		store.discardRun(runId);
+	};
+	const selection = (extra: string) => ({ mode: 'changes' as const, changed: new ChangedTargets(project,
+		[...targets.map((_, i) => 'Module' + i), extra].map(name => ({ path: path.join(root, name + '.bsl'), exists: true }))) });
+	let extra = 'initial';
+	store.applyCheckScope(key, selection(extra));
+	const first = await begin(), warm = batch(first);
+	try { await warm.reading; await successful(first, warm); } finally { warm.release(); }
+	for (const order of ['store-first', 'host-first']) {
+		const old = await begin(), work = batch(old);
+		try {
+			await work.reading;
+			assert.equal(store.applyCheckScope(key, selection(extra)), false);
+			if (order === 'host-first') {
+				work.cancel();
+				// A same-port round trip after the ordinary cancel; it cannot authorize a made-up task.
+				assert.equal(await dispatcher.authorize({ type: 'authorizeHost', operationId: work.ids[0], workerInstanceId: -1,
+					taskId: -1, generation: -1, ruleId: rule.id, requestId: 999 }), false);
+			}
+			extra = order;
+			assert.equal(store.applyCheckScope(key, selection(extra)), true);
+			await gate(); // limit=1: Dispatcher has processed all four real Store terminals, not just Host settled.
+			assert.deepEqual(work.flags.map(flag => Atomics.load(flag, 0)), [1, 1, 1, 1],
+				'Store closed four issued assignments; their physical read waits must also be cancelled');
+			const results = await work.done;
+			if (order === 'store-first') {
+				assert.deepEqual(results.map(result => result.status === 'rejected' && /Контекст Store закрыт/.test(String(result.reason))),
+					[true, true, true, true]);
+			}
+			const freshId = await begin(), fresh = batch(freshId);
+			try {
+				await fresh.reading; // all four old physical slots are reusable concurrently, before any stale read replies
+				for (const operationId of work.ids) { dispatcher.send({ type: 'cancel', operationId }); }
+				work.release();
+				await successful(freshId, fresh);
+			} finally { fresh.release(); }
+		} finally { work.release(); work.cancel(); store.discardRun(old); }
+	}
+});
+
 test('#94 A2/A3: Store ждёт факты по разным портам и скрывает устаревший результат до применения ревизии',
 	{ timeout: 15_000 }, async t => {
 	const { storeGeneration, local, inStorage, receive, send, wire, read, nextRequest, openRun } = storeHarness(t);
@@ -348,7 +489,7 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	await receive(msg => msg.type === 'ready');
 	const clock = new Int32Array(new SharedArrayBuffer(12));
 	const fact = (method: StoreUpdate, ...args: unknown[]) =>
-		send({ type: 'fact', key, method, args, clock, revision: Atomics.load(clock, 0) });
+		send({ type: 'fact', key, method, args, clock, revision: Atomics.add(clock, 0, 1) + 1 });
 	send({ type: 'fact', key: '', method: 'registry', args: [1, new Map([ref, neighbor].map(rule => [rule.id, rule.definitionRevision]))] });
 	fact('setRuleRevisions', key, revisions);
 	await openRun();
@@ -434,7 +575,9 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	assert.ok(!premature || premature.error || Array.isArray(premature.value) && !premature.value.length);
 	assert.ok(!inStorage.some(msg => msg.type === 'settled' && msg.operationId === 2));
 	local.invalidateUri(task.targetUri);
-	fact('invalidateUri', task.targetUri);
+	const invalidation = { type: 'fact', key, method: 'invalidateUri', args: [task.targetUri], clock, revision: Atomics.load(clock, 0),
+		files: [{ uri: canonicalFileUri(task.targetUri), effect: 'file', fileGeneration: 1, targetGeneration: 1 }] };
+	send(invalidation);
 	await settled(2);
 	assert.deepEqual(await visible(), []);
 
@@ -454,6 +597,7 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	await data.pass(current.receipt);
 	assert.equal((await settled(4)).error, undefined);
 	assert.deepEqual((await visible()).map(issue => issue.message), ['11']);
+	send(invalidation); // Replaying the applied envelope cannot evict the fresh, version-1 basis.
 	await compute.pass(current.packet);
 	await dispatcher.pass(current.assigned);
 	await data.pass(current.receipt);
@@ -555,7 +699,7 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	const otherClock = new Int32Array(new SharedArrayBuffer(8));
 	local.setRuleRevisions(projectB.key, revisions);
 	const otherFact = (method: StoreUpdate, ...args: unknown[]) => send({ type: 'fact', key: projectB.key, method, args,
-		clock: otherClock, revision: Atomics.load(otherClock, 0) });
+		clock: otherClock, revision: Atomics.add(otherClock, 0, 1) + 1 });
 	otherFact('setRuleRevisions', projectB.key, revisions);
 	// Initialize B's enabled sources before accepting results, as real scan preparation does.
 	const knownSourcesB = [task.target.sourceKey];
@@ -574,11 +718,41 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 		return new Set((result.value as { projectKey: string }[]).map(row => row.projectKey));
 	};
 	assert.deepEqual(await projects(globalIssues()), new Set([key, projectB.key]));
+	// A single dependency-only observation updates both scoped clocks but cannot consume either target's generation.
+	// A third project's fixed read is not held; a second notification cannot withdraw the retained results.
+	const scopes = [{ key, clock }, { key: projectB.key, clock: otherClock }];
+	const r = { kind: 'issues', filter: { projectKey: 'R' } } as const;
+	const view = async (query: typeof r & { at?: unknown }) => {
+		const id = nextRequest(); send({ type: 'view', id, key: 'R', query });
+		const answer = await receive(m => m.type === 'response' && m.id === id);
+		assert.equal(answer.error, undefined);
+		return answer.value as { stamp: unknown; rows: unknown[] };
+	};
+	const fixedR = await view(r);
+	for (const scope of scopes) { Atomics.add(scope.clock, 1, 1); send({ type: 'clock', ...scope }); }
+	const guarded = scopes.map(scope => {
+		const id = nextRequest(); send({ type: 'read', id, key: scope.key, wait: true, method: 'getIssues', args: [{ projectKey: scope.key }] });
+		return id;
+	});
+	const stamps = scopes.map(scope => ({ ...scope, revision: Atomics.add(scope.clock, 0, 1) + 1 }));
+	const shared = { type: 'fact', ...stamps[0], stamps, method: 'invalidateUri', args: [uri, true],
+		files: [{ uri: canonicalFileUri(uri), fileGeneration: 2, targetGeneration: 1, effect: 'dependencies' }] };
+	try {
+		send(shared); send(shared); send(invalidation);
+		assert.deepEqual(await view({ ...r, at: fixedR.stamp }), fixedR);
+		assert.equal(inStorage.some(msg => msg.type === 'response' && guarded.includes(msg.id!)), false);
+	} finally {
+		for (const scope of scopes) { Atomics.sub(scope.clock, 1, 1); send({ type: 'clock', ...scope }); }
+	}
+	for (const [i,id] of guarded.entries()) {
+		assert.deepEqual(await projects(id), new Set([scopes[i].key]), 'A dependency-only observation retains the unchanged target');
+	}
 	Atomics.add(otherClock, 0, 1);
 	const waiting = globalIssues();
 	await visible();
 	assert.ok(!inStorage.some(msg => msg.id === waiting && msg.type === 'response'));
-	otherFact('applySourceScope', projectB.key, new Set(knownSourcesB), knownSourcesB);
+	send({ type: 'fact', key: projectB.key, method: 'applySourceScope', args: [projectB.key, new Set(knownSourcesB), knownSourcesB],
+		clock: otherClock, revision: Atomics.load(otherClock, 0) });
 	assert.deepEqual(await projects(waiting), new Set([key]));
 	const clearedB = await read('getIssues', projectB.key);
 	assert.equal(clearedB.error, undefined);
