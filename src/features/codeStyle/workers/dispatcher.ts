@@ -1,5 +1,5 @@
 import { CANCEL_GRACE_MS, claimAssignment, STOPPING } from './assignmentLifecycle';
-import { StoreLink } from './storeProtocol';
+import { StoreLink, type Terminal } from './storeProtocol';
 import { parentPort, type MessagePort } from 'node:worker_threads';
 import { KindQueues, canAdmit } from '../core/kindQueues';
 import type { ExecuteTarget } from '../core/requests/targetData';
@@ -69,17 +69,29 @@ function cancelIssued(operationId: number, force = false) {
 	if (!assignment) { return; }
 	const { taskId, generation, workerInstanceId, context } = assignment;
 	const slot = slots.get(workerInstanceId);
-	if (slot?.current?.taskId !== taskId) { return; }
+	const ownsSlot = () => slots.get(workerInstanceId) === slot && slot?.current?.taskId === taskId &&
+		slot.current.operationId === operationId && slot.current.generation === generation && slot.current.workerInstanceId === workerInstanceId;
+	if (!slot || !ownsSlot()) { return; }
 	const flags = new Int32Array(context.flags);
 	if (force) { Atomics.store(flags, 0, 1); }
-	slot.port.postMessage({ type: 'cancel', taskId, generation, workerInstanceId });
+	try { slot.port.postMessage({ type: 'cancel', taskId, generation, workerInstanceId }); }
+	catch {
+		if (!slot.disconnected) { slot.disconnected = true; reply({ type: 'channelClosed', workerInstanceId }); }
+		return;
+	}
 	if (!Atomics.load(flags, 0)) { return; }
 	setTimeout(() => {
-		if (slot.current?.taskId === taskId && claimAssignment(flags, STOPPING)) {
+		if (ownsSlot() && claimAssignment(flags, STOPPING)) {
 			slot.disconnected = true;
 			reply({ type: 'terminate', workerInstanceId });
 		}
 	}, CANCEL_GRACE_MS);
+}
+
+function closeStoreOperation(operationId: number, storeGeneration: number, outcome: Terminal['outcome']) {
+	if (active.get(operationId)?.storeGeneration !== storeGeneration) { return; }
+	if (outcome === 'aborted') { cancelIssued(operationId, true); }
+	release(operationId);
 }
 
 function lost(id: number) {
@@ -99,8 +111,7 @@ function lost(id: number) {
 	});
 	for (const [operationId, op] of active) {
 		if (op.storeGeneration !== id) { continue; }
-		cancelIssued(operationId, true);
-		release(operationId);
+		closeStoreOperation(operationId, id, 'aborted');
 	}
 	admit();
 }
@@ -208,20 +219,26 @@ function dispatch() {
 				}
 				const bslInput = task.bslInput && { ...task.bslInput, prefetchTarget: rules.some(rule => rule.prefetchBslTarget) };
 				const assignment = { ...slot.identity, operationId, taskId: ++nextTask };
+				const context = { operationId, runId: task.runId, projectKey: task.project.key,
+					target: task.target, rules: rules.map(allowed), indices, flags };
+				const item = { ...assignment, project: task.project, scope: work.scope, context };
 				slot.current = assignment;
+				let started = false;
 				try {
 					slot.port.postMessage({ ...assignment, type: 'execute', flags, indices, measure, storeGeneration: work.storeGeneration,
 						task: { ...task, rules, bslInput } } satisfies HostMessage);
-					issued.set(operationId, { ...assignment, project: task.project, scope: work.scope, context: { operationId, runId: task.runId, projectKey: task.project.key,
-						target: task.target, rules: rules.map(allowed), indices, flags } });
+					started = true;
+					issued.set(operationId, item);
 					if (work.storeGeneration !== undefined) {
 						store.send({ type: 'assigned', ...assignment, storeGeneration: work.storeGeneration,
-							runId: task.runId, projectKey: task.project.key, targetKey: task.target.targetKey, rules: rules.map(allowed) });
+							runId: task.runId, projectKey: task.project.key, targetKey: task.target.targetKey, rules: context.rules });
 					}
 					break;
 				} catch (error) {
-					slot.current = undefined;
+					if (started) { cancelIssued(operationId, true); }
+					else { slot.current = undefined; }
 					reply({ type: 'reject', operationId, error: String(error) });
+					if (started) { break; }
 				}
 			}
 		}
@@ -246,16 +263,17 @@ host.on('message', (msg: DispatchMessage) => {
 	switch (msg.type) {
 		case 'installStore': {
 			const id = generation = msg.storeGeneration;
-			msg.port.on('message', message => {
+			msg.port.on('message', (message: Terminal) => {
 				if (id !== generation || message.storeGeneration !== id || message.type !== 'terminal' ||
-					active.get(message.operationId)?.storeGeneration !== id) { return; }
-				release(message.operationId);
+					(message.outcome !== 'settled' && message.outcome !== 'aborted')) { return; }
+				closeStoreOperation(message.operationId, id, message.outcome);
 				admit();
 			});
 			msg.port.once('close', () => lost(id));
 			store.install(msg);
 			return;
 		}
+		case 'abortOffer': closeStoreOperation(msg.operationId, msg.storeGeneration, 'aborted'); break;
 		case 'storeLost': lost(msg.storeGeneration); return;
 		case 'authorizeHost': {
 			const item = issued.get(msg.operationId);

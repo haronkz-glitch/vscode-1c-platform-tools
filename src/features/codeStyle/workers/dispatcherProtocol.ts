@@ -24,6 +24,7 @@ type Submission = { storeGeneration?: number; indices?: number[]; operationId: n
 export type DispatchMessage =
 	| InstallStore
 	| { type: 'storeLost'; storeGeneration: number }
+	| { type: 'abortOffer'; storeGeneration: number; operationId: number }
 	| (DispatchedAssignment & { type: 'authorizeHost'; requestId: number; ruleId: string })
 	| { type: 'plan'; id: number; plan: ScanPlan }
 	| { type: 'forget'; id: number }

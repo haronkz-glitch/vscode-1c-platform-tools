@@ -138,7 +138,7 @@ export class StoreClient {
 						const offer = this.pending.get(msg.operationId);
 						if (offer && offer.registration === msg.registration) {
 							this.pending.delete(msg.operationId);
-							this.dispatcher.send({ type: 'release', operationId: msg.operationId });
+							this.dispatcher.send({ type: 'abortOffer', operationId: msg.operationId, storeGeneration });
 							offer.reject(unavailable());
 						}
 						break;

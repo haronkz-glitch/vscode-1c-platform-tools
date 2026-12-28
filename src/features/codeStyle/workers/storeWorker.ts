@@ -14,7 +14,7 @@ import type { AffectedPair } from '../core/store/contracts';
 import { prepareAcceptance, type Pending } from './storeAcceptance';
 import { unpackDescriptor, unpackInventorySlice } from './inventorySlice';
 import { isStoreRead, isStoreUpdate, readScope, viewScope } from './storeProtocol';
-import type { Assigned, HostFact, Packet, ReceiptMessage, FailedReceipt, Register, StorePeer, StoreRead } from './storeProtocol';
+import type { Terminal, Assigned, HostFact, Packet, ReceiptMessage, FailedReceipt, Register, StorePeer, StoreRead } from './storeProtocol';
 
 export function serveStore() {
 	const host = parentPort!;
@@ -61,19 +61,22 @@ export function serveStore() {
 	store.onDidChangeEditor(uris => post({ type: 'editor', uris }));
 	store.onDidChangeCoverage(key => post({ type: 'coverage', key }));
 
-	function terminal(operationId: number, error?: unknown) {
+	function notifyTerminal(operationId: number, outcome: Terminal['outcome'], error?: unknown, workerInstanceId?: number) {
+		dispatcher?.postMessage({ type: 'terminal', operationId, storeGeneration, outcome } satisfies Terminal);
+		post({ type: 'settled', operationId, workerInstanceId, error: outcome === 'aborted' ? String(error ?? 'Назначение Store прекращено.') : undefined });
+	}
+	function terminal(operationId: number, outcome: Terminal['outcome'], error?: unknown) {
 		const work = pending.get(operationId);
 		if (!work) { return; }
 		clearTimeout(work.timer);
 		pending.delete(operationId);
 		if (!work.plan) { return; }
 		runs.get(work.runId)?.completed.add(operationId);
-		dispatcher?.postMessage({ type: 'terminal', operationId, storeGeneration });
-		post({ type: 'settled', operationId, workerInstanceId: work.packet?.workerInstanceId, error: error && String(error) });
+		notifyTerminal(operationId, outcome, error, work.packet?.workerInstanceId);
 	}
 	function closeRun(runId: string) {
 		opening.delete(runId);
-		for (const [id, work] of pending) { if (work.runId === runId) { terminal(id, 'Контекст Store закрыт.'); } }
+		for (const [id, work] of pending) { if (work.runId === runId) { terminal(id, 'aborted', 'Контекст Store закрыт.'); } }
 		runs.delete(runId);
 		store.releaseReuse(runId);
 		for (const wake of delayed) { wake(); }
@@ -84,7 +87,7 @@ export function serveStore() {
 		const run = runs.get(work.runId);
 		if (work.committing || !plan || !run || !current(run.identity.projectKey) || !current('')) { return; }
 		if (plan.task.rules.length) {
-			if (!packet && assigned && closed.has(assigned.workerInstanceId)) { terminal(operationId, 'Worker завершился.'); return; }
+			if (!packet && assigned && closed.has(assigned.workerInstanceId)) { terminal(operationId, 'aborted', 'Worker завершился.'); return; }
 			if (!assigned || !packet || packet.dataReads && !receipt && !work.failed || packet.hostReads > reads.size) { return; }
 		}
 		try {
@@ -104,14 +107,14 @@ export function serveStore() {
 				const { targetKey, projectKey, sourceKey, sourceKind, uri } = target;
 				run.ledger.set(targetKey, { target: { targetKey, projectKey, sourceKey, sourceKind, uri }, results, sequence: run.identity.sequence });
 				publishObservations();
-				terminal(operationId);
+				terminal(operationId, 'settled');
 			}, error => {
 				if (pending.get(operationId) !== work) { return; }
-				if (error !== retryAcceptance) { terminal(operationId, error); return; }
+				if (error !== retryAcceptance) { terminal(operationId, 'aborted', error); return; }
 				work.committing = false;
 				tryCommit(operationId, work);
 			});
-		} catch (error) { terminal(operationId, error); }
+		} catch (error) { terminal(operationId, 'aborted', error); }
 	}
 	function receive(message: Register | Assigned | Packet | ReceiptMessage | FailedReceipt | HostFact, peer?: StorePeer) {
 		if (message.storeGeneration !== storeGeneration) { return; }
@@ -132,7 +135,7 @@ export function serveStore() {
 			}
 		}
 		if (work && work.runId !== runId) {
-			if (work.plan) { terminal(id, 'Не подтверждены входы назначения Store.'); return; }
+			if (work.plan) { terminal(id, 'aborted', 'Не подтверждены входы назначения Store.'); return; }
 			if (message.type !== 'register') { return; }
 			// The authoritative registration may arrive after a foreign packet. Do not strand its Dispatcher slot.
 			clearTimeout(work.timer); pending.delete(id); work = undefined;
@@ -145,8 +148,7 @@ export function serveStore() {
 				if (unknown) { clearTimeout(unknown[1].timer); pending.delete(unknown[0]); }
 				else {
 					run.completed.add(id);
-					dispatcher?.postMessage({ type: 'terminal', operationId: id, storeGeneration });
-					post({ type: 'settled', operationId: id, error: 'Переполнение очереди приёмки Store.' }); return;
+					notifyTerminal(id, 'aborted', 'Переполнение очереди приёмки Store.'); return;
 				}
 			}
 			pending.set(id, work = { reads: new Map(), runId });
@@ -155,7 +157,7 @@ export function serveStore() {
 			case 'register':
 				if (work.plan) { return; }
 				work.plan = message;
-				try { run.validate(message); } catch (error) { terminal(id, error); return; }
+				try { run.validate(message); } catch (error) { terminal(id, 'aborted', error); return; }
 				if (!work.packet) { clearTimeout(work.timer); work.timer = undefined; }
 				break;
 			case 'assigned': if (peer === 'dispatcher') { work.assigned ??= message; } break;
@@ -165,7 +167,7 @@ export function serveStore() {
 			case 'hostFact': if (!work.reads.has(message.requestId)) { work.reads.set(message.requestId, message); } break;
 		}
 		if (!work.timer && (work.packet || !work.plan)) {
-			work.timer = setTimeout(() => terminal(id, 'Не подтверждены входы Store.'), 10000);
+			work.timer = setTimeout(() => terminal(id, 'aborted', 'Не подтверждены входы Store.'), 10000);
 		}
 		tryCommit(id, work);
 	}
@@ -180,7 +182,7 @@ export function serveStore() {
 			if (typeof peer !== 'number') { post({ type: 'failed' }); return; }
 			closed.add(peer);
 			for (const [id, work] of pending) {
-				if (work.assigned?.workerInstanceId === peer && !work.packet) { terminal(id, 'Worker завершился.'); }
+				if (work.assigned?.workerInstanceId === peer && !work.packet) { terminal(id, 'aborted', 'Worker завершился.'); }
 			}
 		});
 	}
@@ -263,7 +265,7 @@ export function serveStore() {
 					return;
 				case 'register':
 				case 'hostFact': receive(msg); return;
-				case 'reject': terminal(msg.operationId, msg.error); return;
+				case 'reject': terminal(msg.operationId, 'aborted', msg.error); return;
 				case 'needsInventory': value = store.needsInventory(msg.change); break;
 				case 'confirmation': value = store.rootConfirmation(msg.root, key)?.kinds; break;
 				case 'fence': {

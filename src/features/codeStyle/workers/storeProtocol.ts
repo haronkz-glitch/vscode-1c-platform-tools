@@ -10,6 +10,7 @@ import type { DispatchedAssignment } from './dispatcherProtocol';
 import type { ExpectedTarget, WorkerMessage } from './workerProtocol';
 
 export type InstallStore = { type: 'installStore'; storeGeneration: number; port: MessagePort };
+export type Terminal = { type: 'terminal'; storeGeneration: number; operationId: number; outcome: 'settled' | 'aborted' };
 export type StorePeer = 'dispatcher' | 'data' | number;
 export interface RunKey { runId: string; projectKey: string; projectGeneration: number; sequence: number; }
 export interface OpenRun extends RunKey { project: ProjectRef; checkScopeRevision: number; sourceScopeRevision: number; }
@@ -66,6 +67,7 @@ export class StoreLink {
 	}
 	send(message: Assigned | Packet | ReceiptMessage | FailedReceipt) {
 		if (this.connection?.storeGeneration === message.storeGeneration) { this.connection.port.postMessage(message); }
+		else if (message.type === 'assigned') { throw new Error('Store не подтвердил канал назначения.'); }
 	}
 }
 
