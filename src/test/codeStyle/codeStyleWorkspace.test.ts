@@ -181,6 +181,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 		// A delayed form event in standalone can start a JAR installation and stop the shared Data reader.
 		const runtime = metadataRuntime(root, jar, folderUri('standalone').fsPath);
 		let added = false, service: CodeStyleService | undefined;
+		const failures: unknown[] = [];
 		try {
 			await config.update(scanOnSave, true, vscode.ConfigurationTarget.Global);
 			await fs.mkdir(path.dirname(module.fsPath), { recursive: true });
@@ -202,6 +203,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await current.updateRuleSelection(root, [{
 				ruleIds: builtinRules.map(rule => rule.id).filter(id => !ids.includes(id)), enabled: false,
 			}]);
+			// Не даём стартовому проходу scanOnSave вытеснить результат первой явной проверки.
+			current['scheduler'].cancelProject(key, true);
 			const read = async (expected: readonly string[]) => {
 				const snapshot = await current.readIssueSnapshot(key);
 				assert.equal(snapshot.status, 'ready', JSON.stringify(snapshot));
@@ -251,13 +254,21 @@ suite('Code Style: интеграция в рабочей области VS Code
 			await fs.unlink(form.fsPath);
 			await current['events']['deleted'](form);
 			await read([]);
-		} finally {
-			await service?.dispose();
-			if (added) { await setTestFolders(index, 1); }
-			runtime.mock.restore();
-			await config.update(projectRules, previousRules, vscode.ConfigurationTarget.Global);
-			await config.update(scanOnSave, previous, vscode.ConfigurationTarget.Global);
-			await cleanupTestWorkspace(root);
+		} catch (error) { failures.push(error); }
+		finally {
+			await finishCleanups(failures, [
+				() => service?.dispose(),
+				async () => {
+					if (!added) { return; }
+					await changeTestFolders(index, 1, [], within);
+					// Удаляем временную конфигурацию и из списка кандидатов Code Style.
+					await refreshProjects();
+				},
+				() => runtime.mock.restore(),
+				() => config.update(projectRules, previousRules, vscode.ConfigurationTarget.Global),
+				() => config.update(scanOnSave, previous, vscode.ConfigurationTarget.Global),
+				() => cleanupTestWorkspace(root),
+			]);
 		}
 	});
 
@@ -1795,6 +1806,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 				assert.equal(service.listRules().filter(r => r.id === neighbor).length, 1);
 				assert.equal(service.listRules().some(r => r.id === id), false);
 				await service['events']['projects'].ready;
+				// Сохранения доставляет saveAndObserveBsl. Запоздалые события соседних тестов меняют состав источников.
+				service['events'].knownProject(projectKeyOf(projectRoot))!.watchers?.dispose();
 				await service['pool'].start();
 				await service['pool'].storeClient?.ready();
 				await saveAndObserveBsl(service, file, invalid, true);
