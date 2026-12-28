@@ -176,6 +176,9 @@ suite('Code Style: db-object-ref-non-ref-type', () => {
 		const workspace = vscode.workspace as { getConfiguration: typeof vscode.workspace.getConfiguration };
 		const previous = workspace.getConfiguration;
 		const overrides: Record<string, unknown> = {
+			// The repository test host excludes its Tasks documentation directory; the fixture's Tasks are metadata.
+			'artifacts.exclude': [],
+			'path.out': 'build',
 			'codeStyle.enabled': true,
 			'codeStyle.categories': { performance: true },
 			'codeStyle.projectRules': {},
