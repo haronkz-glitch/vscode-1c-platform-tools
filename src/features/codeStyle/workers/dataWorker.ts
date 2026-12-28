@@ -1,3 +1,4 @@
+import { advanceFileGeneration } from '../core/store/fileFacts';
 import { persistedVersion } from '../core/sourceVersion';
 import { FormSourceProvider } from '../sources/forms/formSource';
 import { packInventorySlice } from './inventorySlice';
@@ -276,7 +277,7 @@ export function serveData() {
 			case 'dirty': if (msg.dirty) { dirty.add(msg.uri); } else { dirty.delete(msg.uri); } break;
 			case 'generations':
 				// Logical owner generations invalidate tickets, not the bytes of an unchanged MD operation.
-				for (const fact of msg.files) { generations.set(fact.uri, fact.fileGeneration); }
+				for (const fact of msg.files) { advanceFileGeneration(generations, fact); }
 				break;
 			case 'revision': revisions.set(msg.key, msg.revision); break;
 			case 'interrupt': reads.interrupt(); break;

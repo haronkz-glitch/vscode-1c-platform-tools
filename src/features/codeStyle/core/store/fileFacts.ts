@@ -7,6 +7,13 @@ export interface FileClockState {
 	preservedTargetGeneration: Map<string, number>;
 }
 
+/** Data replicas consume an absolute observation. A delayed or repeated batch cannot revoke newer work. */
+export function advanceFileGeneration(mirror: Map<string, number>, { uri, fileGeneration }: FileVersionFact): boolean {
+	if (!Number.isSafeInteger(fileGeneration) || fileGeneration <= (mirror.get(uri) ?? 0)) { return false; }
+	mirror.set(uri, fileGeneration);
+	return true;
+}
+
 /** One address can be both a physical input and a logical owner; assign only once. */
 export function issueFileFacts(state: FileClockState, effects: ReadonlyMap<string, FileEffect>): FileVersionFact[] {
 	const facts = [...effects].map(([uri, effect]) => {

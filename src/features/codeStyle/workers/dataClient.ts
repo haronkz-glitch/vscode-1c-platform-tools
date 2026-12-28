@@ -1,3 +1,4 @@
+import { advanceFileGeneration } from '../core/store/fileFacts';
 import { MessageChannel, Worker, type MessagePort } from 'node:worker_threads';
 import * as vscode from 'vscode';
 import { registerMdSparrowReaderStop } from '../../metadata/mdSparrowRunner';
@@ -262,10 +263,10 @@ export class DataClient implements SourceProvider {
 			}
 		}
 		if (message.type === 'generations') {
-			for (const { uri, fileGeneration } of message.files) {
-				this.generations.set(uri, fileGeneration);
-				this.revoke(uri);
-			}
+			const files = message.files.filter(file => advanceFileGeneration(this.generations, file));
+			if (!files.length) { return; }
+			for (const { uri } of files) { this.revoke(uri); }
+			message = { ...message, files };
 		}
 		this.send(message);
 	}
