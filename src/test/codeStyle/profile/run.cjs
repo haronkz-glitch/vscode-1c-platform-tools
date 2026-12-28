@@ -52,7 +52,7 @@ function settings({ java, jar }) {
 	};
 }
 
-async function bundle(dir, mode, laneBench = false) {
+async function bundle(dir, mode, laneBench = false, diagnostic127 = false) {
 	const out = path.join(dir, 'out');
 	const assets = path.join(out, 'codeStyle/sdbl');
 	fs.mkdirSync(assets, { recursive: true });
@@ -65,6 +65,7 @@ async function bundle(dir, mode, laneBench = false) {
 	}
 	const traced = mode !== 'simple';
 	const laneProbe = laneBench && require('./laneProbe.cjs').plugin();
+	const store127 = diagnostic127 && require('./store127Probe.cjs').plugin();
 	const probes = traced && require('./probes.cjs').probes(mode);
 	const worker = path.join(out, 'worker.cjs'), host = path.join(out, 'host.cjs'), dispatcher = path.join(out, 'dispatcher.cjs');
 	const esbuild = require('esbuild');
@@ -79,12 +80,13 @@ async function bundle(dir, mode, laneBench = false) {
 			absWorkingDir: root, outfile, bundle: true, platform: 'node',
 			target: 'node20', format: 'cjs', external: ['vscode'], alias: { 'jsonc-parser': 'jsonc-parser/lib/esm/main.js' },
 			...(mode === 'pair' && { sourcemap: 'external', sourcesContent: false }),
-			plugins: traced ? [probes.plugin] : laneProbe ? [laneProbe.plugin] : [],
+			plugins: traced ? [probes.plugin] : laneProbe ? [laneProbe.plugin] : store127 ? [store127.plugin] : [],
 			banner: traced ? { js: `require(${JSON.stringify(require.resolve('./trace.cjs'))});` } : {}
 		});
 	}
 	if (traced) { probes.verify(); }
 	if (laneProbe) { laneProbe.verify(); }
+	if (store127) { store127.verify(); }
 	if (mode === 'pair') { fs.writeFileSync(path.join(out, 'source-lines.json'), JSON.stringify(probes.sourceLines)); }
 	const code = read(host);
 	for (const pattern of [/\b(MEMORY_LIMIT\w*) = 1e4;[\s\S]*?this\.ready\.size === \1\b/, /BSL_ENUMERATION_BATCH_SIZE = 16;/,
@@ -139,8 +141,9 @@ async function main({ config, mode, dir, worktree, workers, javaLanes }) {
 		assert.equal(meta.rulesSha256, baseline.profiles.find(p => p.task === 126).rulesSha256);
 		Object.assign(meta, { suite: cfg.suite, heapFlags: baseline.heapFlags, sampleMs: baseline.sampleMs });
 	}
+	if (cfg.store127Diagnostic) { assert(baseline && mode === 'simple' && cfg.hot === true && !javaLanes); meta.store127Diagnostic = true; }
 	fs.mkdirSync(dir);
-	const { worker, host, dispatcher } = await bundle(dir, mode, !!javaLanes);
+	const { worker, host, dispatcher } = await bundle(dir, mode, !!javaLanes, !!cfg.store127Diagnostic);
 	if (mode !== 'simple' || javaLanes) { meta.bundleSha256 = sha(JSON.stringify([worker, host, dispatcher].map(file => sha(read(file))))); }
 	const profile = path.join(dir, 'profile');
 	const values = settings(cfg);
