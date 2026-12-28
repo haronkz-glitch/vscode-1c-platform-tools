@@ -13,6 +13,7 @@ const { createMockExtensionContext } = require('../../fixtures/mocks/vscodeMocks
 
 const dir = process.env.PROFILE_DIR;
 const { cfg, rules, meta, worker, dispatcher, root, workers: cfgWorkers } = JSON.parse(process.env.PROFILE_CONFIG);
+const baseline = meta.suite === 'bsl125' && JSON.parse(fs.readFileSync(path.join(root, 'docs/code-style-issue-126-measurements.json'), 'utf8'));
 const now = () => process.hrtime.bigint();
 const hash = () => createHash('sha256');
 const pass = meta.hot ? 2 : 1;
@@ -32,6 +33,84 @@ function digest(name, rows) {
 	const canonicalSha256 = meta.mode === 'compare' || meta.mode === 'pair'
 		? require('./comparison.cjs').canonicalDigest(rows) : undefined;
 	return { canonicalSha256, count: rows.length, sha256: sha.digest('hex'), identical: files.size ? false : identical };
+}
+
+async function cpuByRole(pool) {
+	const workers = { dispatcher: pool.dispatcher.thread, data: pool.data.worker, store: pool.storeClient.worker };
+	pool.slots.forEach(({ instance }, i) => { workers['compute' + (i + 1)] = instance?.worker; });
+	return Promise.all(Object.entries(workers).map(async ([role, thread]) => {
+		if (!thread) { return { role, ms: 0 }; }
+		const { user, system } = await thread.cpuUsage();
+		return { role, threadId: thread.threadId, ms: (user + system) / 1000 };
+	}));
+}
+
+// Keep the #126 grouping and multiplicity without pinning a full cold scan during the hot one.
+async function verifyScan(service, project, scan, id) {
+	const { canonicalDigest } = require('./comparison.cjs');
+	assert.deepEqual(scan.selectedRules.map(rule => rule.id).sort(), baseline.ruleIds);
+	assert.deepEqual([...new Set(scan.pairs.map(pair => pair.ruleId))].sort(), baseline.ruleIds);
+	assert.deepEqual([...scan.inventorySources].sort(), project.sources);
+	const summary = await service.getIssueTreeSummary('severity');
+	const rows = [];
+	for (const { key, rules } of summary.groups) {
+		for (const { ruleId } of rules) {
+			for (const file of await service.getIssueTreeFiles({ grouping: 'severity', groupKey: key, ruleId })) {
+				assert.equal(file.projectKey, project.key);
+				const issues = await service.getIssueTreeIssues(file);
+				assert.equal(issues.length, file.count);
+				rows.push([hash().update(file.uri).digest('hex'), ruleId, key, issues.length, canonicalDigest(issues)]);
+			}
+		}
+	}
+	fs.writeFileSync(path.join(dir, id + '-groups.json'), JSON.stringify(rows));
+	assert.equal(rows.reduce((n, row) => n + row[3], 0), summary.total);
+	assert.equal(scan.pairs.reduce((n, pair) => n + pair.issues, 0), summary.total);
+	const unchecked = scan.pairs.filter(pair => pair.unchecked?.length);
+	return {
+		status: scan.status, errors: scan.errors.length, targets: scan.actualTargets.length,
+		errorCodes: [...new Set(scan.errors.map(e => e.code))], unchecked: unchecked.length,
+		pairs: { count: scan.pairs.length, canonicalSha256: canonicalDigest(scan.pairs) },
+		issues: { count: summary.total, groups: rows.length, canonicalSha256: canonicalDigest(rows) },
+		targetsSha256: canonicalDigest(scan.actualTargets), errorsSha256: canonicalDigest(scan.errors),
+		uncheckedSha256: canonicalDigest(unchecked),
+		rules: scan.selectedRules.length, sources: scan.inventorySources.length, checkMode: scan.checkMode
+	};
+}
+
+async function referencePass(service, project, firstCommit, id) {
+	const delay = require('node:perf_hooks').monitorEventLoopDelay({ resolution: 20 });
+	const previous = await cpuByRole(service.pool);
+	let peakRss = process.memoryUsage.rss();
+	const sample = () => { peakRss = Math.max(peakRss, process.memoryUsage.rss()); };
+	const timer = setInterval(sample, meta.sampleMs);
+	delay.enable();
+	const cpu = process.cpuUsage(), host = process.threadCpuUsage();
+	const start = now();
+	let scan, end;
+	try {
+		scan = await service.scanProject(project.root);
+		end = now();
+	} finally {
+		clearInterval(timer);
+		delay.disable();
+	}
+	sample();
+	const ms = ({ user, system }) => (user + system) / 1000;
+	const hostProcessCpuMs = ms(process.cpuUsage(cpu));
+	const cpuMs = { host: ms(process.threadCpuUsage(host)) };
+	for (const [i, current] of (await cpuByRole(service.pool)).entries()) {
+		const before = previous[i];
+		assert(current.threadId && (!before.threadId || current.threadId === before.threadId), 'Missing or replaced ' + current.role);
+		cpuMs[current.role] = current.ms - before.ms;
+	}
+	const elapsedMs = Number(end - start) / 1e6;
+	const first = firstCommit();
+	console.log('Profile:', id, elapsedMs, 'ms, errors', scan.errors.length);
+	return { id, start: String(start), end: String(end), elapsedMs, peakRss, hostProcessCpuMs, cpuMs,
+		firstMs: first && first >= start && first <= end ? Number(first - start) / 1e6 : null,
+		loopP95Ms: delay.percentile(95) / 1e6, loopMaxMs: delay.max / 1e6,
+		result: await verifyScan(service, project, scan, id) };
 }
 
 async function measurePair(service, project, probe, firstCommit, resetCommit) {
@@ -84,7 +163,15 @@ exports.run = async () => {
 		return matches[0];
 	});
 	const fingerprint = () => require('./comparison.cjs').corpusDigest(selected.map(source => source.root));
-	if (meta.javaLanes || meta.mode === 'compare' || meta.mode === 'pair') { meta.corpusSha256 = fingerprint(); }
+	if (baseline || meta.javaLanes || meta.mode === 'compare' || meta.mode === 'pair') { meta.corpusSha256 = fingerprint(); }
+	const disabled = sources.filter(s => !selected.includes(s)).map(s => s.key);
+	if (baseline) {
+		assert.equal(meta.corpusSha256, baseline.corpusSha256Before);
+		meta.sourcesSha256 = hash().update(JSON.stringify(selected.map(s => s.key))).digest('hex');
+		assert.equal(meta.sourcesSha256, baseline.sourcesSha256);
+		await vscode.workspace.getConfiguration('1c-platform-tools').update('codeStyle.projectDisabledSources',
+			{ [project.key]: disabled }, vscode.ConfigurationTarget.Global);
+	}
 	const storage = vscode.Uri.file(path.join(dir, 'storage'));
 	fs.mkdirSync(storage.fsPath);
 	assert.deepEqual(fs.readdirSync(storage.fsPath), []);
@@ -113,13 +200,14 @@ exports.run = async () => {
 			const result = await loader.importScript(vscode.Uri.file(path.join(cfg.rules, file)));
 			assert.equal(result.status, 'added', file);
 		}
-		const disabled = sources.filter(s => !selected.includes(s)).map(s => s.key);
-		await service.updateSourceSettings(project.root, disabled.map(sourceKey => ({ sourceKey, enabled: false })));
+		if (!baseline) { await service.updateSourceSettings(project.root, disabled.map(sourceKey => ({ sourceKey, enabled: false }))); }
 		const { settings, disabledSources, checkMode, error } = service.getSettingsState(project.root);
 		assert(!error && settings.enabled && !settings.scanOnSave && settings.maxConcurrency === 12 && checkMode === 'all');
 		assert.deepEqual(new Set(disabledSources), new Set(disabled));
-		assert.equal(service.rules.select(settings).length, 18);
-		assert.equal(service.listRules().length, 18);
+		for (const records of [service.rules.select(settings), service.listRules()]) {
+			if (baseline) { assert.deepEqual(records.map(rule => rule.id).sort(), baseline.ruleIds); }
+			else { assert.equal(records.length, 18); }
+		}
 		const runtime = vscode.workspace.getConfiguration('1c-platform-tools', vscode.Uri.file(project.root));
 		assert.equal(runtime.get('components.path.java'), cfg.java);
 		assert.equal(runtime.get('components.path.metadataJar'), cfg.jar);
@@ -134,11 +222,33 @@ exports.run = async () => {
 		meta.environment.vscode = vscode.version;
 		meta.parameters = { workers, window: settings.maxConcurrency, batch: 16, cache: 10000,
 			rules: service.listRules().length, sources: selected.length, checkMode, scanOnSave: settings.scanOnSave };
-		meta.settingsSha256 = hash().update(JSON.stringify([meta.mode === 'compare' ? { ...meta.parameters, workers: undefined } : meta.parameters, settings.categories, Object.entries(revisions).sort()])).digest('hex');
+		meta.settingsSha256 = hash().update(JSON.stringify([meta.mode === 'compare' ? { ...meta.parameters, workers: undefined } : meta.parameters, settings.categories, Object.entries(baseline ? settings.rules : revisions).sort()])).digest('hex');
 		const scheduler = service.scheduler;
 		assert(!scheduler.sequence && !scheduler.jobs.size && !scheduler.pending.size && !scheduler.preparing.size &&
 			!first && !pool.starting && !pool.nextTask && !fs.existsSync(path.join(storage.fsPath, 'md-sparrow-cache')) &&
 			!fs.existsSync(path.join(storage.fsPath, 'code-style', 'metadata-inventory')), 'Unexpected warm-up');
+		if (baseline) {
+			assert(process.execArgv.includes('--js-flags=' + meta.heapFlags), 'Missing V8 flags');
+			assert.equal(meta.settingsSha256, baseline.settingsSha256);
+			assert.deepEqual(meta.parameters, baseline.parameters);
+			assert.deepEqual(meta.environment, baseline.environment);
+			const passes = [];
+			const target = { root: project.root, key: project.key, sources: selected.map(s => s.key).sort() };
+			await probe?.start(service, vscode, workers);
+			for (const id of cfg.hot ? ['cold', 'hot'] : ['cold']) {
+				first = undefined;
+				const pass = await referencePass(service, target, () => first, id);
+				fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify(pass));
+				passes.push(pass);
+				assert.equal(pass.result.errors, 0);
+			}
+			const diagnostics = await probe?.stop();
+			meta.corpusAfterSha256 = fingerprint();
+			assert.equal(meta.corpusAfterSha256, meta.corpusSha256);
+			fs.writeFileSync(path.join(dir, probe ? 'pair.json' : 'profile.json'),
+				JSON.stringify({ ...meta, passes, diagnostics }, null, 2));
+			return;
+		}
 		if (meta.mode === 'pair') {
 			const measured = await measurePair(service, project, probe, () => first, () => { first = undefined; });
 			assert.equal(fingerprint(), meta.corpusSha256, 'Corpus changed during measurement');

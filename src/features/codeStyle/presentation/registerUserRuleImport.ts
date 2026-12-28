@@ -31,12 +31,14 @@ export function registerUserRuleImport(loader: Pick<UserRuleLoader, 'importScrip
 			}, confirmImport);
 			if (answer !== confirmImport) { return; }
 
-			const result = await loader.importScript(uri, async ({ ruleId, title, previousVersion, version }) => {
+			const result = await loader.importScript(uri, async ({ ruleId, title, previousVersion, version, inactive }) => {
 				const yes: vscode.MessageItem = { title: 'Да' };
 				const no: vscode.MessageItem = { title: 'Нет' };
 				const cancel: vscode.MessageItem = { title: 'Отмена', isCloseAffordance: true };
-				const selected = await vscode.window.showWarningMessage('Вы уверены, что хотите перезаписать правило?', {
-					modal: true, detail: `«${title}» (${ruleId})\nУстановленная версия: ${previousVersion}\nВыбранная версия: ${version}`,
+				const question = inactive ? 'Заменить неактивную копию актуальным скриптом API 3 с тем же ID?' : 'Вы уверены, что хотите перезаписать правило?';
+				const selected = await vscode.window.showWarningMessage(question, {
+					modal: true, detail: `«${title}» (${ruleId})\nУстановленная версия: ${previousVersion}\nВыбранная версия: ${version}`
+						+ (inactive ? '\nПрежняя копия останется на диске. Совместимые настройки сохранятся.' : ''),
 				}, yes, no, cancel);
 				return selected === yes;
 			});

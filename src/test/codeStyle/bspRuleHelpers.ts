@@ -1,7 +1,9 @@
 import * as assert from 'node:assert/strict';
 import * as path from 'node:path';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import { createBranchTracker } from '../../features/codeStyle/analysis/bsl/branchTracker';
+import { callSyntax } from '../../features/codeStyle/analysis/bsl/callSyntax';
+import { normalizeBslCallSitesSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
+import { projectCallSyntax } from '../../features/codeStyle/ruleApi/targetBslCalls';
 import { createModuleInfo } from '../../features/codeStyle/analysis/bsl/moduleInfo';
 import { projectKeyOf, sourceKeyOf, targetKeyOf } from '../../features/codeStyle/core/identity';
 import type { RuleContext } from '../../features/codeStyle/contracts/rule';
@@ -18,11 +20,23 @@ export interface ModuleFixture {
 	extension?: boolean;
 	external?: 'processor' | 'report';
 	relative?: string;
-	flags?: Awaited<ReturnType<RuleContext['readCommonModuleFlags']>>;
+	flags?: Awaited<ReturnType<RuleContext['bsl']['readCommonModuleFlags']>>;
 }
 
-export function bspContext(lines: readonly string[], fixture: ModuleFixture = {},
-	options: RuleContext['settings']['options'] = {}): RuleContext {
+export function observeSyntax(ctx: RuleContext, after: () => void): RuleContext['bsl']['callSites'] {
+	return async selection => {
+		const result = await ctx.bsl.callSites(selection);
+		after();
+		return result;
+	};
+}
+
+export function bspContext(...args: Parameters<typeof bspFixture>) {
+	return bspFixture(...args).context;
+}
+
+export function bspFixture(lines: readonly string[], fixture: ModuleFixture = {},
+	options: RuleContext['settings']['options'] = {}) {
 	const { name, format = 'designer', extension = false, external, flags } = fixture;
 	const root = path.resolve('Проект проверки');
 	const dir = path.join(root, 'Источник');
@@ -49,15 +63,26 @@ export function bspContext(lines: readonly string[], fixture: ModuleFixture = {}
 	const target: RuleContext['target'] = { uri, sourceRoot, sourceKey: source.key, sourceKind: 'bsl', targetKey: targetKeyOf(source, 'bsl', file),
 		projectKey, format, sourceVersion: snapshot.version };
 	const { moduleInfo } = createModuleInfo(project, target);
-	return {
+	let analysis: ReturnType<typeof analyzeBsl> | undefined;
+	const getAnalysis = () => analysis ??= analyzeBsl(snapshot, token);
+	const context: RuleContext = {
 		...unusedContextMethods,
 		...ruleCancellation(token),
-		project, target, moduleInfo, createBranchTracker,
-		readCommonModuleFlags: async () => name ? flags : undefined,
+		project, target,
 		sourceVersion: snapshot.version,
 		settings: { ...effective, options },
 		read: async () => snapshot,
-		analyzeBsl: async () => analyzeBsl(snapshot, token),
+		bsl: {
+			...unusedContextMethods.bsl, moduleInfo,
+			readCommonModuleFlags: async () => name ? flags : undefined,
+			callSites: async selection => {
+				const normalized = normalizeBslCallSitesSelection(selection);
+				const bsl = getAnalysis();
+				if (bsl.status !== 'ready') { return bsl; }
+				return projectCallSyntax(normalized, callSyntax(bsl.model, moduleInfo(), context.checkCancellation), context.checkCancellation);
+			},
+		},
 		readConfiguration: async () => assert.fail('Не требуется чтение конфигурации'),
 	};
+	return { context, getAnalysis };
 }

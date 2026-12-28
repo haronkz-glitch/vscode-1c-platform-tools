@@ -5,7 +5,10 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
 import { buildStatementLayout } from '../../features/codeStyle/analysis/bsl/statementLayout';
 import { flowIndex } from '../../features/codeStyle/analysis/bsl/flowIndex';
+import { codeTokenAt, tokenStructure } from '../../features/codeStyle/analysis/bsl/tokenStructure';
 import { branchTails } from '../../features/codeStyle/analysis/bsl/branchTails';
+import { normalizeBslCallsSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
+import { flowCalls } from '../../features/codeStyle/ruleApi/flowCalls';
 import { projectFlow } from '../../features/codeStyle/ruleApi/targetBslFlow';
 import { normalizeBslFlowSelection } from '../../features/codeStyle/ruleApi/bslFlowSelection';
 import type { BslCallRouteServices } from '../../features/codeStyle/ruleApi/targetBslCalls';
@@ -35,13 +38,18 @@ function harness(text:string, provider=def) {
 			properties:{kind:'CommonModule',internalName:name,commonModule:{server:true,global:false,serverCall:false,clientManagedApplication:false,clientOrdinaryApplication:true,externalConnection:true}}};},
 			resolveType:async()=>{refs++;return {status:'ready',complete:true,type:{complete:true,alternatives:[{kind:'reference',object:obj}]}};},
 			owner:noReads,members:noReads} as unknown as BslCallRouteServices['metadata']};
-	const flow=(s:BslFlowSelection)=>projectFlow(normalizeBslFlowSelection(s),ix,()=>facts,services);
+	const flow = (selection: BslFlowSelection) => projectFlow(normalizeBslFlowSelection(selection), ix, () => facts, services);
+	const calls = (input: unknown) => {
+		const selection = normalizeBslCallsSelection(input);
+		assert.ok(selection.flow);
+		return flowCalls(ix, selection, facts, services);
+	};
 	const script=async(id:string,minimumOperators=6)=>{
-		const output=await load(id).check({analyzeBslFlow:flow,metadata:services.metadata,checkCancellation:check,
+		const output=await load(id).check({bsl:{flow,calls},metadata:services.metadata,checkCancellation:check,
 			settings:{options:{minimumOperators}}} as unknown as RuleContext);
 		assert.ok(Array.isArray(output));return output;
 	};
-	return {flow,script,ix,counts:()=>[properties,methods,refs,flags]};
+	return {flow,calls,script,ix,counts:()=>[properties,methods,refs,flags]};
 }
 const method=(text:string,head='Procedure Process()')=>head+'\n'+text+'\n'+(head.startsWith('Function')?'EndFunction':'EndProcedure');
 const a='bsp-repeated-attribute-reads', c='tail-if-early-return';
@@ -50,6 +58,45 @@ const call=(lhs:string,f:string,options='')=>lhs+'=Common.ObjectAttributeValue(L
 const two=call('A','Code')+'\n'+call('B','Description');
 
 suite('Task 113: адресные факты и реальные пользовательские скрипты',()=>{
+	test('#123: позиции кода, вложенные скобки и смена владельца на границе ветви', () => {
+		const { ix } = harness(method('If Flag Then\nA(B[0]); // comment\nElse\nC();\nEndIf;'));
+		const at = (line: number, character: number) => {
+			const index = codeTokenAt(ix.ts, { line, character });
+			assert.ok(index !== undefined, `${line}:${character}`);
+			return index;
+		};
+		assert.equal(ix.closing.get(at(2, 1)), at(2, 6));
+		assert.equal(ix.closing.get(at(2, 3)), at(2, 5));
+		assert.equal(codeTokenAt(ix.ts, { line: 5, character: 1 }), undefined);
+		assert.deepEqual([2, 3, 4, 5, 6].map(line => ix.bodyByToken[at(line, 0)]), [1, 2, 2, 0, -1]);
+	});
+
+	test('#125: Flow, Member и Calls различают повреждённые группы на одном снимке', () => {
+		const text = 'F(0);\nF([)];\nF(0; 1);\nF(\n#If Server Then\n1\n#EndIf\n);\nF(';
+		const parsed = snapshot(text);
+		assert.equal(parsed.status, 'ready');
+		const { model } = parsed;
+		let checks = 0;
+		const read = () => tokenStructure(model, () => { checks++; });
+		const structure = read();
+		assert.equal(checks, model.codeTokens.length + 1);
+		assert.strictEqual(read(), structure);
+		assert.equal(checks, model.codeTokens.length + 2);
+		const { closing, matching, withinStatement, directives, complete } = structure;
+		const pairs = (map: ReadonlyMap<number, number>) => [...map].map(([open, close]) =>
+			[model.codeTokens[open].range.start.line, model.codeTokens[open].text,
+				model.codeTokens[close].range.start.line, model.codeTokens[close].text]);
+		assert.deepEqual(pairs(closing), [[0, '(', 0, ')'], [1, '[', 1, ')'], [1, '(', 1, ']'], [2, '(', 2, ')'], [3, '(', 7, ')']]);
+		assert.deepEqual(pairs(matching), [[0, '(', 0, ')'], [2, '(', 2, ')'], [3, '(', 7, ')']]);
+		assert.deepEqual(pairs(withinStatement), [[0, '(', 0, ')']]);
+		assert.deepEqual(directives.map(index => model.codeTokens[index].range.start.line), [4, 6]);
+		assert.equal(complete, false);
+		const next = analyzeBsl({ uri, version: 'v2', text: 'F(1);' }, { isCancellationRequested: false });
+		assert.equal(next.status, 'ready');
+		const completeStructure = tokenStructure(next.model, check);
+		assert.notStrictEqual(completeStructure, structure);
+		assert.equal(completeStructure.complete, true);
+	});
 	test('F1 rejects invalid and unknown selectors without any service',()=>{
 		const selection = { section:'branchTails' };
 		const normalized = normalizeBslFlowSelection(selection);
@@ -58,27 +105,46 @@ suite('Task 113: адресные факты и реальные пользов�
 		for (const extra of [{kinds:['if']}, {filter:{}}, {minimumOperators:2}, {typo:true}]) {
 			assert.throws(() => normalizeBslFlowSelection({...selection, ...extra}), TypeError);
 		}
-		for(const x of [null,{}, {section:'controlFlow',kinds:['else']},{section:'controlFlow',kinds:['if'],topLevel:false},
-			{section:'mutations',methodNames:[1]},{section:'mutations', methodNames:[],typo:1},{section:'calls',calls:{resolve:'none'}},
-			...[{minLength:1.2},{minLength:-2},{minLength:2,minDistinctLiteralValues:1},{minLength:2,referenceArgumentIndex:9},
-				{minLength:2,literalStringArgumentIndex:1,minDistinctLiteralValues:0}].map(assignmentRun=>({section:'calls',calls:{resolve:'direct',argumentIndexes:[0,1]},assignmentRun}))]){
-			assert.throws(()=>normalizeBslFlowSelection(x),TypeError);
+		for (const x of [null, {}, { section:'controlFlow', filter:{ kinds:['else'] } },
+			{ section:'controlFlow', filter:{ kinds:['if'], topLevel:false } }, { section:'mutations', filter:{ methodNames:[1] } },
+			{ section:'mutations', filter:{ methodNames:[], typo:1 } }, { section:'calls' }, { section:'memberAccesses' }]) {
+			assert.throws(() => normalizeBslFlowSelection(x), TypeError);
 		}
-		assert.deepEqual(normalizeBslFlowSelection({section:'mutations',methodNames:['Write','WRITE'],methodCalledNames:[]}),
-			{section:'mutations',methodNames:['Write'],methodCalledNames:[]});
+		assert.deepEqual(normalizeBslFlowSelection({section:'mutations',filter:{methodNames:['Write','WRITE'],methodCalledNames:[]}}),
+			{section:'mutations',filter:{methodNames:['Write'],methodCalledNames:[]}});
+		const request = (assignmentRun: unknown, argumentIndexes?: unknown) => normalizeBslCallsSelection({
+			resolve: 'direct', flow: { assignmentRun }, ...(argumentIndexes !== undefined && { argumentIndexes }),
+		});
+		for (const assignmentRun of [{ minLength:1.2 }, { minLength:-2 }, { minLength:2, minDistinctLiteralValues:1 },
+			{ minLength:2, referenceArgumentIndex:9 }, { minLength:2, literalStringArgumentIndex:1, minDistinctLiteralValues:0 }]) {
+			assert.throws(() => request(assignmentRun, [0, 1]), TypeError);
+		}
+		const byIndex = { minLength:2, referenceArgumentIndex:9 };
+		for (const indexes of [undefined, []]) { assert.throws(() => request(byIndex, indexes), TypeError); }
+		assert.deepEqual(request(byIndex, 'all').flow, { assignmentRun: byIndex });
+		assert.throws(() => request({ minLength:2, referenceArgumentIndex:-1 }, 'all'), TypeError);
 	});
 	test('F5/F7 generic names and nonstandard argument positions; filter before I/O',async()=>{
-		const procedure='Function Fetch(X,Y) Export\nEndFunction';
-		const selection={section:'calls',calls:{resolve:'direct',filter:{calleeNames:['Fetch'],receiverNames:['Service']},argumentIndexes:[0,1]},
-			assignmentRun:{minLength:2,literalStringArgumentIndex:0,minDistinctLiteralValues:2,referenceArgumentIndex:1}} as const;
+		const procedure='Function Fetch(X,Y,Z=False) Export\nEndFunction';
+		const selection={resolve:'direct',filter:{calleeNames:['Fetch'],receiverNames:['Service']},argumentIndexes:[0,1],flow:{
+			assignmentRun:{minLength:2,literalStringArgumentIndex:0,minDistinctLiteralValues:2,referenceArgumentIndex:1}}} as const;
 		const singleton=harness(method('A=Service.Fetch("X",K);'),procedure);
-		assert.equal((await singleton.flow(selection)).status,'ready');assert.deepEqual(singleton.counts(),[0,0,0,0]);
-		assert.throws(()=>singleton.flow({...selection,assignmentRun:undefined} as never),TypeError);
-		const ordinary=await singleton.flow({section:'calls',calls:selection.calls});
-		assert.ok(ordinary.status==='ready'&&ordinary.section==='calls');assert.equal(ordinary.records.length,1);
-		for(const [b,n] of [['A=Service.Fetch("X",K);B=Service.Fetch("Y",K);',2],['A=Service.Fetch("X",K);B=Service.Fetch("X",K);',0],
+		assert.equal((await singleton.calls(selection)).status,'ready');assert.deepEqual(singleton.counts(),[0,0,0,0]);
+		assert.throws(()=>singleton.calls({...selection,flow:{assignmentRun:undefined}}),TypeError);
+		const ordinary=await singleton.calls({...selection,flow:{}});
+		assert.ok(ordinary.status==='ready');assert.equal(ordinary.records.length,1);
+		const all = { ...selection, argumentIndexes: 'all' };
+		const run = await harness(method('A=Service.Fetch("X",K,True);B=Service.Fetch("Y",K);'), procedure).calls(all);
+		assert.equal(run.status, 'ready');
+		assert.deepEqual(run.records.map(r => r.flowArguments?.map(a => a.index)), [[0,1,2], [0,1]]);
+		const missing = harness(method('A=Service.Fetch("X",K);B=Service.Fetch("Y",,K);'), procedure);
+		const absent = await missing.calls(all);
+		assert.equal(absent.status, 'ready');
+		assert.deepEqual(absent.records, []);
+		assert.deepEqual(missing.counts(), [0,0,0,0]);
+		for(const [b,n] of [['A=Service.Fetch("X",K);B=Service.Fetch("X",K);',0],
 			['A=Service.Fetch("X",K);B=Service.Fetch("Y",Other);',0],['A=Wrapper(Service.Fetch("X",K));B=Service.Fetch("Y",K);',0]] as const){
-			const h=harness(method(b),procedure),r=await h.flow(selection);assert.ok(r.status==='ready');assert.equal(r.records.length,n);
+			const h=harness(method(b),procedure),r=await h.calls(selection);assert.ok(r.status==='ready');assert.equal(r.records.length,n);
 		}
 	});
 	test('A1–4, F3/F4/F6: anchors, defaults, identity, branch, loop and Try, safe split versus proof gap',async()=>{
@@ -106,11 +172,26 @@ suite('Task 113: адресные факты и реальные пользов�
 	test('F4/F7/B2: directions, selected row sources, direct calls inside RHS, before/read only',async()=>{
 		const text=method('Var Local;\nLocal=Table.Total();\nTable.Add().Field=2;\nFor Each Row In Table Do\n'+
 			'If Row.Field < 10 Then\nRow.Field=10;\nEndIf;\nRow.After=1;\nIf Flag Then\nEscape(Row);\nEndIf;\nRow.Field=0;\nEndDo;', 'Procedure Work(Cancel)');
-		const h=harness(text), base={section:'mutations',methodNames:['Work']} as const;
+		const h=harness(text), base={section:'mutations',filter:{methodNames:['Work']}} as const;
 		const generic=await h.flow(base);assert.ok(generic.status==='ready'&&generic.section==='mutations');
-		assert.ok(generic.records.some(f=>f.methodCalled==='Total'));
-		const filtered=await h.flow({...base,methodCalledNames:[],rowSourceMethodNames:['Add']});
+		assert.ok(generic.records.some(f => f.methodCalled === 'Total'));
+		const assignment = generic.records.find(f => f.operation === 'assign');
+		assert.ok(assignment);
+		const narrower = await h.flow({ ...base, filter: { methodCalledNames: [] } });
+		assert.ok(narrower.status === 'ready' && narrower.section === 'mutations');
+		assert.strictEqual(narrower.records[0], assignment);
+		const all = await h.flow({ section: 'controlFlow' });
+		const onlyIf = await h.flow({ section: 'controlFlow', filter: { kinds: ['if'] } });
+		assert.ok(all.status === 'ready' && onlyIf.status === 'ready');
+		assert.ok(onlyIf.records.length > 0 && onlyIf.records.length < all.records.length);
+		assert.strictEqual(onlyIf.records[0], all.records[1]);
+		const filtered=await h.flow({...base,filter:{...base.filter,methodCalledNames:[]},rowSourceMethodNames:['Add']});
 		assert.ok(filtered.status==='ready'&&filtered.section==='mutations');
+		assert.notStrictEqual(filtered.records[0], assignment);
+		assert.equal(filtered.records[1].methodCalled, 'Add');
+		const withCalls = await h.flow({ ...base, rowSourceMethodNames: ['Add'] });
+		assert.ok(withCalls.status === 'ready' && withCalls.section === 'mutations');
+		assert.strictEqual(withCalls.records.find(f => f.operation === 'assign' && f.methodCalled === 'Add'), filtered.records[1]);
 		assert.deepEqual(filtered.records.map(f=>[f.operation,f.target.rootKind,f.target.memberName]),[
 			['assign','bare',undefined],['assign','row','Field'],['assign','row','Field'],['assign','row','After']]);
 		assert.deepEqual(h.counts(),[0,0,0,0]);
@@ -269,16 +350,16 @@ suite('Task 122: общее окончание ветвей Если', () => {
 	test('R1: порог и выходы, одна диагностика на условие, отказ отличается от пустой выдачи', async () => {
 		const id = 'common-branch-tail', script = load(id);
 		assert.deepEqual([script.id, script.apiVersion, script.version, script.minPlatformToolsVersion, script.execution],
-			[id, 2, '1.0.0', '0.9.40-rev22', 'worker']);
-		assert.deepEqual(script.requires, ['analyzeBslFlow','checkCancellation']);
+			[id, 3, '1.1.1', '0.9.40-rev19', 'worker']);
+		assert.deepEqual(script.requires, ['bsl.flow','checkCancellation']);
 		assert.deepEqual([script.area, script.category, script.sourceKinds, script.defaultSeverity, script.defaultEnabled, script.showSuccessBadge],
 			['bsl', 'style', ['bsl'], 'warning', true, false]);
 		async function run(answer: BslFlowResult) {
 			const requests: BslFlowSelection[] = [];
-			const result = await script.check({checkCancellation:check, analyzeBslFlow:async selection => {
+			const result = await script.check({checkCancellation:check, bsl: { flow:async (selection: BslFlowSelection) => {
 				requests.push(selection);
 				return answer;
-			}} as RuleContext);
+			} }} as unknown as RuleContext);
 			assert.deepEqual(requests, [{section:'branchTails'}]);
 			return result;
 		}

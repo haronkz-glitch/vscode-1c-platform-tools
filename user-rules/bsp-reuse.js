@@ -4,10 +4,10 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
-	version: '2.0.0',
-	minPlatformToolsVersion: '0.9.40-rev21',
-	requires: ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'analyzeBslFlow', 'analyzeBslExports'],
+	apiVersion: 3,
+	version: '2.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.callSites', 'checkCancellation', 'bsl.moduleInfo', 'bsl.readCommonModuleFlags', 'bsl.flow', 'bsl.exports'],
 	execution: 'worker',
 	showSuccessBadge: false,
 	id: 'bsp-reuse',
@@ -51,12 +51,14 @@ const documentation = `Девять независимых галочек вкл
 вызова. Нет БСП, сигнатуры, локального доказательства или доступа — нет замечания. Для сообщений
 сохраняйте поля, момент вывода, статус и Отказ. Для коллекций вручную сверяйте поведение, если
 поставщик изменил реализацию одноимённого метода. Это совет по читаемости, не гарантия ускорения.
-Автоматической замены и миграции настроек нет: удалите ранее импортированное правило сообщений,
-импортируйте bsp-reuse.js и настройте его заново. Требуется 1С Platform Tools 0.9.40-rev21 или новее.`;
+Требуется сборка 1С Platform Tools с API 3. Для перехода с API 2 повторно импортируйте
+bsp-reuse.js и подтвердите замену. Совместимые настройки того же ID сохранятся.
+Если вы ещё используете прежнее правило с другим ID bsp-user-messages, удалите его и настройте
+bsp-reuse отдельно.`;
 //#endregion
 
 //#region Изменения
-const changes = '2.0.0 — новый ID, три проверки сообщений с подтверждением доступа и шесть проверок коллекций/структуры.';
+const changes = '2.1.1 — правило использует bsl.callSites, bsl.moduleInfo, bsl.readCommonModuleFlags, bsl.flow, bsl.exports API 3.';
 //#endregion
 
 //#region Параметры
@@ -74,7 +76,7 @@ const options = {
 };
 //#endregion
 
-/** @typedef {import('../docs/code-style-authoring/code-style').BslToken} BslToken */
+/** @typedef {import('../docs/code-style-authoring/code-style').BslCallSyntax} CallSite */
 /** @typedef {import('../docs/code-style-authoring/code-style').BslLocalPath} Path */
 /** @typedef {import('../docs/code-style-authoring/code-style').BslLocalExpr} Expr */
 /** @typedef {import('../docs/code-style-authoring/code-style').BslLocalPatternFact} Fact */
@@ -104,87 +106,33 @@ const bspImplementations = new Map([
 ]);
 
 //#region Замечания
-/**
- * @param {readonly BslToken[]} tokens
- * @param {number} index
- * @param {import('../docs/code-style-authoring/code-style').RuleContext<typeof options>['settings']['options']} settings
- * @param {ReadonlySet<string>} localNames
- */
-function violation(tokens, index, settings, localNames) {
-	const token = tokens[index];
-	if (token.kind !== 'word') { return undefined; }
-	const name = token.text.toLowerCase();
-	const constructor = settings.checkUserMessageConstructor && (name === 'сообщениепользователю' || name === 'usermessage');
-	const call = tokens[index + 1]?.text === '(';
-	const globalCall = call && settings.checkGlobalMessage && (name === 'сообщить' || name === 'message') && !localNames.has(name);
-	if (constructor || globalCall) {
-		const previous = tokens[index - 1]?.text.toLowerCase();
-		if (previous === 'новый' || previous === 'new') {
-			return constructor ? `вместо прямого создания ${token.text}` : undefined;
-		}
-		if (globalCall && previous !== '.') { return `вместо глобального вызова ${token.text}`; }
-	}
-	if (call && settings.checkDeprecatedBspCall && name === 'сообщитьпользователю' && tokens[index - 1]?.text === '.' &&
-		tokens[index - 2]?.text.toLowerCase() === deprecatedModule && tokens[index - 3]?.text !== '.') {
-		return `вместо устаревшего вызова ${tokens[index - 2].text}.${token.text}`;
-	}
-	return undefined;
-}
-
-/** @param {Context} context @param {Settings} settings @param {Extract<Awaited<ReturnType<Context['analyzeBsl']>>,{status:'ready'}>['model']} model */
-async function messageCandidates(context, settings, model) {
-	const { uri, bodies, codeTokens:tokens } = model, module = context.moduleInfo();
+/** @param {Context} context @param {readonly CallSite[]} records */
+async function messageCandidates(context, records) {
+	const module = context.bsl.moduleInfo();
 	const excludedBody = module.kind === 'common' && module.isBase ? bspImplementations.get(module.name.toLowerCase()) : undefined;
-	/** @type {Map<BslToken, {boundary:BslToken,excluded:boolean,receivers:readonly string[]}>} */ const routines = new Map();
-	const localNames = new Set();
-	const defaults = ['managedApplication','ordinaryApplication'].includes(module.kind) ? [clientModule] :
-		['service','session','command','form'].includes(module.kind) ? [serverModule] : [clientModule,serverModule];
-	const indexOf = new Map(tokens.map((token,index) => [token,index]));
-	for (const body of bodies) {
-		context.checkCancellation();
-		if (!('name' in body)) { continue; }
-		const name = body.name.text.toLowerCase(), index = indexOf.get(body.headerStart) ?? 0;
-		const previous = tokens[index-1]?.keyword === 'async' ? tokens[index-2] : tokens[index-1];
-		const directive = previous?.kind === 'annotation' ? /^&\s*([\p{L}_]+)/u.exec(previous.text)?.[1].toLowerCase() : undefined;
-		const receivers = /^(?:atclient|наклиенте)$/u.test(directive ?? '') ? [clientModule] :
-			/^(?:atserver|насервере|atservernocontext|насерверебезконтекста)$/u.test(directive ?? '') ? [serverModule] :
-			directive === undefined ? defaults : [clientModule,serverModule];
-		routines.set(body.headerStart,{boundary:body.boundary,excluded:name===excludedBody,receivers});
-		if (settings.checkGlobalMessage) { localNames.add(name); }
-	}
 	/** @type {MessageCandidate[]} */ const found = [];
-	const client = 1, server = 2, both = client | server;
-	const trackBranch = context.createBranchTracker(both, name => {
-		if (/^(?:тонкийклиент|thinclient|вебклиент|webclient|мобильныйклиент|mobileclient|мобильноеприложениеклиент|mobileappclient)$/u.test(name)) {
-			return [client, both];
-		}
-		if (/^(?:мобильноеприложениесервер|mobileappserver|мобильныйавтономныйсервер|mobilestandaloneserver)$/u.test(name)) {
-			return [server, both];
-		}
-		if (/^(?:внешнеесоединение|externalconnection)$/u.test(name)) { return [0, both]; }
-	});
-	let branch = both;
-	let routine;
-	for (const [index,token] of tokens.entries()) {
+	for (const { caller, index, kind, calleeName, receiverName, hasLocalDeclaration, possibleSides, location } of records) {
 		context.checkCancellation();
-		if (token.kind === 'preprocessor') { branch = trackBranch(token); continue; }
-		if (routines.has(token)) { routine = routines.get(token); continue; }
-		if (token === routine?.boundary) { routine = undefined; continue; }
-		if (routine?.excluded) { continue; }
-		const replacement = violation(tokens,index,settings,localNames);
-		if (!replacement) { continue; }
-		const name = token.text.toLowerCase(), originalName = name === 'сообщитьпользователю' ? sharedModule :
-			name === 'сообщить' || name === 'message' ? token.text : undefined;
-		const receivers = (routine?.receivers ?? defaults).filter(name => branch & (name === clientModule ? client : server));
-		if (receivers.length) {
-			found.push({ key:'message:'+index, location:{uri,range:token.range}, replacement, originalName, receivers });
-		}
+		if (!possibleSides.length || (excludedBody && caller?.name.toLowerCase() === excludedBody)) { continue; }
+		const name = calleeName.toLowerCase();
+		let replacement, originalName;
+		if (kind === 'constructor' && (name === 'сообщениепользователю' || name === 'usermessage')) {
+			replacement = `вместо прямого создания ${calleeName}`;
+		} else if (kind === 'global' && !hasLocalDeclaration && (name === 'сообщить' || name === 'message')) {
+			replacement = `вместо глобального вызова ${calleeName}`;
+			originalName = calleeName;
+		} else if (kind === 'qualified' && receiverName?.toLowerCase() === deprecatedModule && name === 'сообщитьпользователю') {
+			replacement = `вместо устаревшего вызова ${receiverName}.${calleeName}`;
+			originalName = sharedModule;
+		} else { continue; }
+		const receivers = possibleSides.map(side => side === 'client' ? clientModule : serverModule);
+		found.push({ key: 'message:' + index, location, replacement, originalName, receivers });
 	}
 	// Only message candidates need this early narrowing. The SDK consumes the same
 	// cached caller flags to establish actual side availability at each position.
 	if (found.length && module.kind === 'common') {
 		context.checkCancellation();
-		const flags = await context.readCommonModuleFlags();
+		const flags = await context.bsl.readCommonModuleFlags();
 		context.checkCancellation();
 		const clientPossible = flags?.clientManagedApplication !== false || flags.clientOrdinaryApplication !== false;
 		const serverPossible = flags?.server !== false;
@@ -298,7 +246,7 @@ async function patternCandidates(context,settings) {
 	if (merge) { methodNames.push('Вставить','Insert'); }
 	if (settings.checkStructureProperty) { kinds.push('if'); methodNames.push('Свойство','Property'); }
 	context.checkCancellation();
-	const reply = await context.analyzeBslFlow({section:'localPatterns',kinds,filter:{receiverKinds,methodNames}});
+	const reply = await context.bsl.flow({section:'localPatterns',filter:{kinds,receiverKinds,methodNames}});
 	context.checkCancellation();
 	if (reply.status === 'skipped') { return; }
 	/** @type {PatternCandidate[]} */ const found = [];
@@ -353,10 +301,14 @@ async function check(context) {
 	context.checkCancellation();
 	/** @type {MessageCandidate[]} */ let messages = [];
 	if (messagesEnabled) {
-		const result = await context.analyzeBsl();
+		const calleeNames = [];
+		if (enabled.checkGlobalMessage) { calleeNames.push('Сообщить', 'Message'); }
+		if (enabled.checkUserMessageConstructor) { calleeNames.push('СообщениеПользователю', 'UserMessage'); }
+		if (enabled.checkDeprecatedBspCall) { calleeNames.push(messageMethod); }
+		const result = await context.bsl.callSites({ filter: { calleeNames } });
 		context.checkCancellation();
 		if (result.status === 'skipped') { return {status:'skipped'}; }
-		messages = await messageCandidates(context,enabled,result.model);
+		messages = await messageCandidates(context, result.records);
 	}
 	const patterns = patternsEnabled ? await patternCandidates(context,enabled) : [];
 	context.checkCancellation();
@@ -378,7 +330,7 @@ async function check(context) {
 		context.checkCancellation();
 		requests.push({kind:'export',receiverName:sharedModule,methodName:pattern.name,sites:positioned(pattern)});
 	}
-	const result = await context.analyzeBslExports({requests});
+	const result = await context.bsl.exports({requests});
 	context.checkCancellation();
 	if (result.status === 'skipped') { return {status:'skipped'}; }
 	/** @type {Map<string,ExportLookup>} */ const providers = new Map();

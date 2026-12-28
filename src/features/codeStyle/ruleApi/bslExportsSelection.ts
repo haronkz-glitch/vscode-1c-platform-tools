@@ -2,7 +2,7 @@ import type { BslExportsSelection, BslExportSite } from '../contracts/bslExports
 import { objectMap } from '../analysis/forms/selection';
 
 type Request = BslExportsSelection['requests'][number];
-const fail = (): never => { throw new TypeError('Некорректная выборка analyzeBslExports.'); };
+const fail = (): never => { throw new TypeError('Некорректная выборка bsl.exports.'); };
 function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
 	if (!objectMap(value) || Reflect.ownKeys(value).some(key => typeof key !== 'string' || !keys.includes(key))) { return fail(); }
 	return value;

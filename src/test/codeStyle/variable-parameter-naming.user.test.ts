@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { assignmentFacts, collectVariableNameFacts } from '../../features/codeStyle/analysis/bsl/assignmentFacts';
-import type { BslVariableNamesSelection } from '../../features/codeStyle/contracts/bslNames';
+import type { BslVariablesSelection } from '../../features/codeStyle/contracts/bslNames';
 import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 
 const uri = 'file:///cf/CommonModules/Example/Ext/Module.bsl';
@@ -10,13 +10,16 @@ const rule = require(fixturePath('..','..','..','user-rules','variable-parameter
 const defaults = Object.fromEntries(Object.entries(rule.options ?? {}).map(([key, option]) => [key, option.default]));
 const off = { checkInitialCapital:false, checkLeadingUnderscore:false, checkMinimumLength:false, checkRhsNameContract:false };
 async function run(lines: readonly string[], options: Record<string, string | boolean | number> = {}, kind = 'common', analysis?: ReturnType<typeof analyzeBsl>) {
-	const requests: BslVariableNamesSelection[] = [];
+	const requests: BslVariablesSelection[] = [];
 	const result = await rule.check({
-		target:{uri}, settings:{options:{...defaults,...options}}, moduleInfo:() => ({kind}), checkCancellation:()=>{},
-		analyzeBslNames: async (selection:BslVariableNamesSelection) => {
-			requests.push(selection);
-			return {...collectVariableNameFacts(analysis ?? analyzeBsl({uri, version:'1', text:lines.join('\n')},
-				{isCancellationRequested:false}), selection, ()=>{}), section:'variables'};
+		target:{uri}, settings:{options:{...defaults,...options}}, checkCancellation:()=>{},
+		bsl: {
+			moduleInfo: () => ({ kind }),
+			async variables(selection: Required<BslVariablesSelection>) {
+				requests.push(selection);
+				return collectVariableNameFacts(analysis ?? analyzeBsl({uri, version:'1', text:lines.join('\n')},
+					{isCancellationRequested:false}), selection, ()=>{});
+			},
 		},
 		analyzeWords: () => { throw Error('Морфология этому правилу не нужна'); },
 	} as unknown as Parameters<RuleDefinition['check']>[0]);
@@ -72,7 +75,7 @@ suite('Task104: пользовательские имена переменных
 		assert.ok(issues.every(issue => issue.message.includes('Проверьте название или выражение.')));
 		const rhs = await run(lines,{...off,checkRhsNameContract:true});
 		assert.equal(rhs.issues.length,5);
-		assert.deepEqual(rhs.requests,[{section:'variables',names:false,rhs:true}]);
+		assert.deepEqual(rhs.requests,[{names:false,rhs:true}]);
 		const form = await run(lines,{},'form');
 		assert.deepEqual(form.issues,[]);
 	});

@@ -1,13 +1,15 @@
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES } from '../../contracts/diagnostics';
 import { RULE_CONTEXT_METHODS, type RuleDefinition, type RuleOptionDefinition } from '../../contracts/rule';
 import { SOURCE_KINDS } from '../../contracts/targets';
+import type { RuleSettingsDefinition } from '../types';
 import { comparePlatformToolsVersions, PLATFORM_TOOLS_VERSION, validRuleVersion } from './ruleVersions';
+import { record, removedRuleMethods, savedRuleSettings } from './savedRule';
 
 const oneOf = <T extends string>(list: readonly T[], value: unknown): value is T =>
 	typeof value === 'string' && list.includes(value as T);
-const validText = (value: unknown): boolean => typeof value === 'string' && value.trim().length > 0;
-const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' &&
-	(Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+const validText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+const validId = (value: unknown): value is string => typeof value === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(value);
+const ownValue = (value: object, key: string): unknown => Object.getOwnPropertyDescriptor(value, key)?.value;
 const optionRecord = (value: unknown): value is Record<string, unknown> => record(value) &&
 	Reflect.ownKeys(value).every(key => {
 		const field = Object.getOwnPropertyDescriptor(value, key)!;
@@ -48,29 +50,69 @@ const validOption = (option: unknown): boolean => {
 	return validOptionValue(option as unknown as RuleOptionDefinition, option.default);
 };
 
+function apiVersionError(label: string, actual: unknown): Error {
+	const found = typeof actual === 'string' ? JSON.stringify(actual) :
+		typeof actual === 'object' && actual !== null ? 'объект' : String(actual);
+	const hint = actual === 2 ? ' Повторно загрузите скрипт API 3 с тем же ID.' : '';
+	return new Error(`Некорректное определение правила Code Style: ${label}. apiVersion — ожидается один плоский объект с числом 3, получено ${found}.${hint}`);
+}
+
+function validateSettings(rule: Record<string, unknown>, invalid: (field: string, reason: string) => never):
+	asserts rule is Record<string, unknown> & Omit<RuleSettingsDefinition, 'id'> {
+	if (!oneOf(RULE_AREAS, rule.area)) { invalid('area', 'неизвестная область'); }
+	if (!oneOf(RULE_CATEGORIES, rule.category)) { invalid('category', 'неизвестная категория'); }
+	if (!oneOf(SEVERITIES, rule.defaultSeverity)) { invalid('defaultSeverity', 'неизвестная важность'); }
+	if (typeof rule.defaultEnabled !== 'boolean') { invalid('defaultEnabled', 'ожидается логическое значение'); }
+	if (rule.options !== undefined) {
+		if (!optionRecord(rule.options)) { invalid('options', 'ожидается словарь параметров'); }
+		for (const [name, value] of Object.entries(rule.options)) {
+			if (!/^[a-z][a-zA-Z0-9]*$/.test(name)) { invalid('options', 'недопустимое имя параметра'); }
+			if (!validOption(value)) { invalid('options.' + name, 'ошибка схемы или значения по умолчанию'); }
+		}
+	}
+}
+
+export function inactiveRuleIdentity(value: unknown) {
+	if (!record(value) || 'rule' in value || 'rules' in value) { return; }
+	const api = ownValue(value, 'apiVersion'), id = ownValue(value, 'id');
+	const removed = api === 3 ? removedRuleMethods(value, validId(id) ? id : undefined) : [];
+	if (api !== 2 && !removed.length) { return; }
+	const title = ownValue(value, 'title'), version = ownValue(value, 'version');
+	if (!validId(id) || !validText(title) || typeof version !== 'string' ||
+		!validRuleVersion(version) || typeof ownValue(value, 'check') !== 'function') { return; }
+	const removedInfo = removed.length ? ` В requires указаны удалённые методы: ${removed.join(', ')}.` : '';
+	try {
+		const settings = savedRuleSettings(value, id);
+		validateSettings(settings, (field, issue) => { throw new Error(`${field} — ${issue}.`); });
+		const reason = api === 2 ? apiVersionError(id, 2).message :
+			`Правило Code Style ${id} неактивно.${removedInfo} Загрузите актуальный скрипт API 3 с тем же ID.`;
+		return { id, title, version, reason, settings };
+	} catch (error) {
+		const reason = `Нельзя заменить правило Code Style ${id}. ${error instanceof Error ? error.message : String(error)}${removedInfo}`;
+		return { id, title, version, reason };
+	}
+}
+
 export function validateRule(definition: unknown, path?: string): asserts definition is RuleDefinition {
 	const rule = record(definition) ? definition : undefined;
-	const id = typeof rule?.id === 'string' && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(rule.id) ? rule.id : undefined;
+	const object = definition && typeof definition === 'object' ? definition : undefined;
+	const rawId = object && ownValue(object, 'id');
+	const id = validId(rawId) ? rawId : undefined;
 	function invalid(field: string, reason: string): never {
 		throw new Error(`Некорректное определение правила Code Style: ${id ?? path ?? 'без ID'}. ${field} — ${reason}.`);
 	}
-	if (!rule || rule.apiVersion !== 2) {
-		const actual = definition && typeof definition === 'object' && 'apiVersion' in definition ? definition.apiVersion : undefined;
-		const found = typeof actual === 'string' ? JSON.stringify(actual) :
-			typeof actual === 'object' && actual !== null ? 'объект' : String(actual);
-		invalid('apiVersion', `ожидается один плоский объект с числом 2, получено ${found}`);
+	const actual = object && ownValue(object, 'apiVersion');
+	if (!rule || actual !== 3) {
+		throw apiVersionError(id ?? path ?? 'без ID', actual);
 	}
-	if ('rule' in rule || 'rules' in rule) { invalid('rule', 'ожидается одно правило без вложенной оболочки'); }
+	if ('rule' in rule || 'rules' in rule) { invalid('rule', 'ожидается одно плоское правило API 3, получена вложенная оболочка'); }
 	if (!id) { invalid('id', 'ожидается идентификатор из строчных латинских букв, цифр и дефисов'); }
 	if (!validRuleVersion(rule.version)) { invalid('version', 'ожидается версия X.Y.Z'); }
 	for (const field of ['title', 'description', 'documentation', 'changes', 'platformVersion']) {
 		if (field === 'platformVersion' && rule[field] === undefined) { continue; }
 		if (!validText(rule[field])) { invalid(field, 'ожидается непустая строка'); }
 	}
-	if (!oneOf(RULE_AREAS, rule.area)) { invalid('area', 'неизвестная область'); }
-	if (!oneOf(RULE_CATEGORIES, rule.category)) { invalid('category', 'неизвестная категория'); }
-	if (!oneOf(SEVERITIES, rule.defaultSeverity)) { invalid('defaultSeverity', 'неизвестная важность'); }
-	if (typeof rule.defaultEnabled !== 'boolean') { invalid('defaultEnabled', 'ожидается логическое значение'); }
+	validateSettings(rule, invalid);
 	if (!Array.isArray(rule.sourceKinds) || !rule.sourceKinds.length ||
 		!Array.from(rule.sourceKinds).every(kind => oneOf(SOURCE_KINDS, kind)) ||
 		new Set(rule.sourceKinds).size !== rule.sourceKinds.length) {
@@ -95,14 +137,6 @@ export function validateRule(definition: unknown, path?: string): asserts defini
 			invalid(field, 'ожидается функция');
 		}
 	}
-	if (rule.options !== undefined) {
-		if (!optionRecord(rule.options)) { invalid('options', 'ожидается словарь параметров'); }
-		for (const [name, value] of Object.entries(rule.options)) {
-			if (!/^[a-z][a-zA-Z0-9]*$/.test(name)) { invalid('options', 'недопустимое имя параметра'); }
-			if (!validOption(value)) { invalid('options.' + name, 'ошибка схемы или значения по умолчанию'); }
-		}
-	}
-
 	if (!Array.isArray(rule.requires)) { invalid('requires', 'ожидается список методов контекста'); }
 	const required = new Set<string>();
 	for (let index = 0; index < rule.requires.length; index++) {

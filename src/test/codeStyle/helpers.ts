@@ -13,7 +13,7 @@ import type { RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
 export const token = new vscode.CancellationTokenSource().token;
 export const rule = (id = 'test-a', patch: Partial<RuleDefinition> = {}): RuleDefinition => ({
-	apiVersion: 2, version: '1.0.0', minPlatformToolsVersion: '0.0.0', requires: [],
+	apiVersion: 3, version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev19', requires: [],
 	documentation: 'Описание проверки', changes: 'Первый выпуск',
 	id, title: 'Тестовые данные', description: 'Тестовые данные', area: 'bsl', category: 'style',
 	defaultEnabled: true, defaultSeverity: 'warning', sourceKinds: ['bsl'], check: () => [], ...patch,
@@ -23,19 +23,23 @@ function unexpectedContextCall(): never {
 }
 const unexpectedAsyncContextCall = async () => unexpectedContextCall();
 export const unusedContextMethods = {
-	analyzeBslNames: unexpectedAsyncContextCall, analyzeBslCalls: unexpectedAsyncContextCall, analyzeBslExports: unexpectedAsyncContextCall,
-	analyzeBslFlow: unexpectedAsyncContextCall, analyzeBslLayout: unexpectedAsyncContextCall,
-	analyzeWords: unexpectedAsyncContextCall, analyzeQueries: unexpectedAsyncContextCall,
-	analyzeQuerySemantics: unexpectedAsyncContextCall, readRelated: unexpectedAsyncContextCall,
+	bsl: {
+		tokens: unexpectedAsyncContextCall, bodies: unexpectedAsyncContextCall, variables: unexpectedAsyncContextCall,
+		statements: unexpectedAsyncContextCall, blocks: unexpectedAsyncContextCall, alignment: unexpectedAsyncContextCall,
+		callSites: unexpectedAsyncContextCall, calls: unexpectedAsyncContextCall, exports: unexpectedAsyncContextCall,
+		memberAccesses: unexpectedAsyncContextCall, flow: unexpectedAsyncContextCall,
+		moduleInfo: unexpectedContextCall, readCommonModuleFlags: unexpectedAsyncContextCall, createBranchTracker: unexpectedContextCall,
+	},
+	sdbl: { packages: unexpectedAsyncContextCall, unwrapGroups: unexpectedContextCall },
+	analyzeWords: unexpectedAsyncContextCall, readRelated: unexpectedAsyncContextCall,
 	checkCancellation: unexpectedContextCall, analyzeForm: unexpectedContextCall,
 	metadata: {
 		list: unexpectedContextCall, roleRights: unexpectedContextCall,
 		properties: unexpectedContextCall, storageStructure: unexpectedContextCall, relations: unexpectedContextCall,
 		owner: unexpectedContextCall, members: unexpectedContextCall,
 		resolveType: unexpectedContextCall, resolveMember: unexpectedContextCall,
+		resolveMembers: unexpectedContextCall, supportsRoleRightsObjectKinds: true as const,
 	},
-	moduleInfo: unexpectedContextCall, readCommonModuleFlags: unexpectedContextCall,
-	createBranchTracker: unexpectedContextCall, unwrapQueryGroups: unexpectedContextCall,
 };
 export const effective = {
 	enabled: true, configuredEnabled: true, area: 'bsl', category: 'style', severity: 'warning', options: {}, revision: 'r1',

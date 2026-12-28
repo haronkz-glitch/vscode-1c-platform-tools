@@ -3,9 +3,10 @@ import type { BslCallFact, BslCallSide, BslExportFact } from '../../contracts/bs
 import type { RangeDto } from '../../contracts/diagnostics';
 import { metadataNameLiteral, platformMethod, type PlatformCall } from './platformCalls';
 import { createBranchTracker } from './branchTracker';
-import type { BslAnalysisResult, BslBody, BslModel, BslToken } from './types';
+import { tokenStructure } from './tokenStructure';
+import type { BslAnalysisResult, BslCodeBody, BslCodeToken, BslModel, BslToken } from './types';
 
-type Method = Extract<BslBody, { name: BslToken }>;
+type Method = Extract<BslCodeBody, { name: BslToken }>;
 export type Side = BslCallSide;
 export interface CallMethod { name: string; side: Side; noContext: boolean; exported: boolean; conditional: boolean; byValue: ReadonlySet<number>;
 	parameters?: () => FlowProviderExport['parameters']; signature?: Omit<BslExportFact, 'name'>; explicitSide?: Side; availabilityGuard?: AvailabilityGuard; prospectiveSide?: Side; asynchronous?: true }
@@ -13,13 +14,13 @@ export type CallExpression = { type: 'unknown' } | { type: 'value'; name: string
 	| { type: 'path'; root: string; steps: readonly ({ field: string } | { index: true })[] };
 export interface CallSite {
 	key: string; method: string; side: Side; callee: string; receiver?: string; shadowed: boolean; computed: boolean;
-	calleeRange: RangeDto; argumentCount: number; receiverShadowed: boolean;
+	calleeToken: BslCodeToken; calleeRange: RangeDto; argumentCount: number; receiverShadowed: boolean;
 	loop?: BslCallFact['loop']; guardSide?: 'client' | 'server' | 'unknown';
 	availabilityPath?: 'server' | 'non-mobile' | 'other';
 	/** Legacy argument projection keeps its prior scope; these are not neutral direct call sites. */
 	neutralExcluded?: true;
 	platform?: PlatformCall;
-	args: readonly { index: number; range: RangeDto; expression: CallExpression; literalString?: string }[];
+	args: readonly { index: number; from: number; end: number; range: RangeDto; expression: CallExpression; literalString?: string }[];
 }
 export interface CallFacts {
 	complete: boolean;
@@ -29,6 +30,9 @@ export interface CallFacts {
 
 const lower = (t: BslToken) => t.text.toLowerCase();
 const identifier = (t?: BslToken) => !!t && t.kind === 'word' && !t.keyword && /^[\p{L}_]/u.test(t.text);
+export const excludedCallWord = (word: string) =>
+	/^(?:возврат|return|новый|new|не|not|и|and|или|or|иначе|else|вызватьисключение|raise|ждать|await)$/iu.test(word);
+export const excludedNeutralWord = (word: string) => /^(?:из|по|in|to|выполнить|execute)$/iu.test(word);
 const newWord = (t?: BslToken) => !!t && /^(?:новый|new)$/iu.test(t.text);
 const unknown: CallExpression = { type: 'unknown' };
 const noNames = new Set<string>();
@@ -57,9 +61,9 @@ function availabilityPath(frame: Availability): CallSite['availabilityPath'] {
 	return frame === undefined ? undefined : frame !== 'other' && frame.valid && frame.closed ? frame.path : 'other';
 }
 export function indexModel(model: BslModel, check: () => void) {
-	const ts = model.codeTokens, pos = new Map<BslToken, number>(), pairs = new Map<number, number>();
-	const stack: number[] = [], active: number[] = [], guardActive: number[] = [], condition: boolean[] = [];
-	const availability = new Array<Availability>(ts.length);
+	const ts = model.codeTokens;
+	const { withinStatement: pairs, directives, complete } = tokenStructure(model, check);
+	const context = new Array<{ mask: number; guardMask: number; availability: Availability } | undefined>(directives.length ? ts.length : 0);
 	let outerGuard: AvailabilityFrame | undefined;
 	const track = createBranchTracker(3, flag => {
 		if (/^(клиент|client)$/u.test(flag)) { return [1, 2]; }
@@ -74,43 +78,27 @@ export function indexModel(model: BslModel, check: () => void) {
 		if (/^(внешнеесоединение|externalconnection)$/u.test(flag)) { return [4, 7]; }
 		return /^(тонкийклиент|thinclient|вебклиент|webclient)$/u.test(flag) ? [1, 7] : undefined;
 	});
-	let mask = 3, guardMask = 7, depth = 0, complete = true;
-	const parent = new Array<number>(ts.length);
-	for (const [i, t] of ts.entries()) {
-		check(); pos.set(t, i);
-		if (t.kind === 'preprocessor') {
-			const word = t.text.match(/^#\s*([\p{L}\p{M}\p{N}_]+)/u)?.[1].toLowerCase();
-			if (word === 'если' || word === 'if') {
-				if (depth === 0) { outerGuard = singleGuard(t.text); }
-				depth++;
-			} else if (word === 'endif' || word === 'конецесли') {
-				if (depth === 1 && outerGuard) {
-					outerGuard.closed = /^#\s*(?:endif|конецесли)\s*(?:\/\/.*)?$/iu.test(t.text);
-					outerGuard = undefined;
-				}
-				depth--;
-			} else if (depth === 1 && outerGuard && !['region','область','endregion','конецобласти'].includes(word ?? '')) {
-				// Invalidate the entire outer frame, including sites before a later Else/ElseIf.
-				// An interior frame does not affect the guard on the method declaration.
-				outerGuard.valid = false;
+	let depth = 0;
+	for (const [index, from] of directives.entries()) {
+		check();
+		const t = ts[from], word = t.text.match(/^#\s*([\p{L}\p{M}\p{N}_]+)/u)?.[1].toLowerCase();
+		if (word === 'если' || word === 'if') {
+			if (depth === 0) { outerGuard = singleGuard(t.text); }
+			depth++;
+		} else if (word === 'endif' || word === 'конецесли') {
+			if (depth === 1 && outerGuard) {
+				outerGuard.closed = /^#\s*(?:endif|конецесли)\s*(?:\/\/.*)?$/iu.test(t.text);
+				outerGuard = undefined;
 			}
-			mask = track(t); guardMask = trackGuard(t);
+			depth--;
+		} else if (depth === 1 && outerGuard && !['region','область','endregion','конецобласти'].includes(word ?? '')) {
+			// A later alternative invalidates earlier sites in the same outer guard.
+			outerGuard.valid = false;
 		}
-		active.push(mask); guardActive.push(guardMask); condition.push(depth > 0);
-		// Store a reference to one frame per simple outer guard, not a copy per call site.
-		// Finish/alternative-branch information is available only after the complete index pass.
-		if (depth) { availability[i] = depth === 1 ? outerGuard ?? 'other' : 'other'; }
-		parent[i] = stack.at(-1) ?? -1;
-		if (t.text === '(' || t.text === '[') { stack.push(i); }
-		else if (t.text === ')' || t.text === ']') {
-			const start = stack.pop();
-			if (start === undefined || (ts[start].text === '(') !== (t.text === ')')) { complete = false; stack.length = 0; }
-			else { pairs.set(start, i); }
-		} else if ((t.text === ';' || t.kind === 'preprocessor' || t.kind === 'annotation' || t.keyword?.startsWith('end')) && stack.length) {
-			complete = false; stack.length = 0;
-		}
+		const mask = track(t), guardMask = trackGuard(t);
+		if (depth > 0) { context.fill({ mask, guardMask, availability: depth === 1 ? outerGuard ?? 'other' : 'other' }, from, directives[index + 1] ?? ts.length); }
 	}
-	return { ts, pos, pairs, parent, active, guardActive, condition, availability, complete: complete && !stack.length };
+	return { ts, pairs, context, complete };
 }
 function expression(ts: readonly BslToken[], pairs: ReadonlyMap<number, number>, start: number, end: number): CallExpression {
 	while (ts[start]?.text === '(' && pairs.get(start) === end - 1) { start++; end--; }
@@ -181,15 +169,16 @@ function signature(kind: Method['kind'], ix: Pick<Index,'ts'|'pairs'>, open: num
 }
 
 export function methodScope(m: Method, ix: Index, signatureOnly = false) {
-	const { ts, pos, pairs, parent } = ix, from = pos.get(m.headerStart)!, head = pos.get(m.headerEnd)!, end = pos.get(m.boundary)!;
+	const { ts, pairs } = ix, from = m.headerStart.codeIndex, head = m.headerEnd.codeIndex, end = m.boundary.codeIndex;
 	const declared = new Set<string>(), params = new Set<string>(), bareWrites = new Set<string>();
 	const byValue = new Set<number>();
 	let nextName = true, arg = 0;
-	for (let i = from + 3; i < head; i++) {
-		if (parent[i] !== from + 2) { continue; }
+	const parameterEnd = pairs.get(from + 2) ?? head;
+	for (let i = from + 3; i < parameterEnd; i++) {
 		if (ts[i].text === ',') { nextName = true; arg++; }
 		else if (nextName && /^(?:знач|val)$/iu.test(ts[i].text)) { byValue.add(arg); }
 		else if (nextName && identifier(ts[i]) && !/^(?:знач|val)$/iu.test(ts[i].text)) { params.add(lower(ts[i])); nextName = false; }
+		i = pairs.get(i) ?? i;
 	}
 	for (let i = head + 1; !signatureOnly && i < end; i++) {
 		const t = ts[i];
@@ -214,10 +203,10 @@ export function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	}
 	const [directive = ''] = annotations;
 	const mode = compileSide(annotations.length <= 1 ? directive : '?');
-	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: ix.condition[from], byValue, ...(asynchronous && {asynchronous:true}),
+	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: !!ix.context[from], byValue, ...(asynchronous && {asynchronous:true}),
 		signature: signature(m.kind, ix, from + 2), ...(annotations.length && { explicitSide: mode.side, prospectiveSide:
 			annotations.length === 1 && /^(?:atclientatserver|наклиентенасервере)$/u.test(directive) ? 'both' : mode.side }),
-		...(ix.complete && availabilityPath(ix.availability[from]) === 'non-mobile' && { availabilityGuard: nonMobileGuard }) };
+		...(ix.complete && availabilityPath(ix.context[from]?.availability) === 'non-mobile' && { availabilityGuard: nonMobileGuard }) };
 	if (method.signature) {
 		const start=from+2, finish=pairs.get(start)!;
 		const header=ts.slice(start,finish+1), kind=m.kind;
@@ -272,7 +261,7 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 	const methods = new Map<string, CallMethod[]>(), calls: CallSite[] = [];
 	if (!analysis || analysis.status !== 'ready') { return { complete: !analysis, methods, calls }; }
 	const caller = prepared ?? createCallScopeIndex(analysis.model, check);
-	const ix = caller.index, { ts, pos, pairs, parent } = ix;
+	const ix = caller.index, { ts, pairs, context } = ix;
 	const scopes = analysis.model.bodies.filter((b): b is Method => b.kind === 'function' || b.kind === 'procedure').map(b => caller.scope(b));
 	const moduleVars = new Set<string>(), strictModuleVars = new Set<string>(), spanEnds = new Map(scopes.map(s => [s.head, s.end]));
 	for (let i = 0; i < ts.length; i++) {
@@ -285,11 +274,11 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 	// A straight-line alias is sound only outside branching/loops; invalidate after a potentially by-ref use.
 	for (const b of analysis.model.bodies) {
 		if (b.kind !== 'procedure' && b.kind !== 'function') {
-			const start = pos.get(b.headerStart)!, end = pos.get(b.boundary)!;
+			const start = b.headerStart.codeIndex, end = b.boundary.codeIndex;
 			nested.add(start); nested.add(end); nesting[start]++; nesting[end]--;
 			if (b.kind === 'for' || b.kind === 'while') {
 				const body: Loop = { id: b.constructIndex, kind: b.kind, keywordRange: b.headerStart.range, phase: 'body' };
-				const headerEnd = pos.get(b.headerEnd)!;
+				const headerEnd = b.headerEnd.codeIndex;
 				if (b.kind === 'for') { pushLoop.set(headerEnd, body); }
 				else { pushLoop.set(start, { ...body, phase: 'condition' }); whileBody.set(headerEnd, body); }
 				popLoop.add(end);
@@ -329,7 +318,7 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 			}
 			if (first && identifier(t) && ts[i + 1]?.text === '=') {
 				const n = lower(t), reassigned = writes.has(n); writes.add(n); aliases.delete(n);
-				if (!reassigned && !params.has(n) && !moduleNames.has(n) && !ix.condition[i] && !nesting[i]) {
+				if (!reassigned && !params.has(n) && !moduleNames.has(n) && !context[i] && !nesting[i]) {
 					let tail = i + 2;
 					// Find a statement terminator without traversing nested expressions.
 					while (tail < end && ts[tail].text !== ';' && !ts[tail].keyword && ts[tail].kind !== 'preprocessor' &&
@@ -339,17 +328,18 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 				}
 			}
 			if (!identifier(t) || ts[i + 1]?.text !== '(' || newWord(prev) ||
-				/^(?:возврат|return|новый|new|не|not|и|and|или|or|иначе|else|вызватьисключение|raise|ждать|await)$/iu.test(t.text)) { continue; }
+				excludedCallWord(t.text)) { continue; }
 			const open = i + 1, close = pairs.get(open);
 			if (close === undefined || close >= end) { complete = false; continue; }
 			const dotted = prev?.text === '.', receiver = dotted && identifier(ts[i - 2]) ? ts[i - 2] : undefined;
 			const computed = dotted && (!receiver || ts[i - 3]?.text === '.');
 			const root = receiver ? lower(receiver) : undefined;
 			const shadowed = !!root && (writes.has(root) || params.has(root) || declared.has(root) || moduleNames.has(root));
-			const mode: Side = method.conditional || ix.condition[i] && (ix.active[i] === 3 || !(sideMask(method.side) & ix.active[i])) ? 'unknown'
-				: method.side === 'both' && ix.condition[i] ? (ix.active[i] === 1 ? 'client' : 'server') : method.side;
+			const conditional = context[i];
+			const mode: Side = method.conditional || conditional && (conditional.mask === 3 || !(sideMask(method.side) & conditional.mask)) ? 'unknown'
+				: method.side === 'both' && conditional ? (conditional.mask === 1 ? 'client' : 'server') : method.side;
 			const target = dotted ? undefined : methods.get(lower(t));
-			const global = !dotted && !target?.length && !ix.condition[i] && !method.conditional &&
+			const global = !dotted && !target?.length && !conditional && !method.conditional &&
 				!declared.has(lower(t)) && !params.has(lower(t)) && !moduleNames.has(lower(t)) && !bareWrites.has(lower(t)) &&
 				!['.', '['].includes(ts[close + 1]?.text) ? platformMethod(t.text) : undefined;
 			const platform: PlatformCall | undefined = global?.side === mode
@@ -362,13 +352,13 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 			let start = open + 1, index = 0;
 			for (let at = start; at <= close; at++) {
 				check();
-				if (at !== close && (ts[at].text !== ',' || parent[at] !== open)) { if (ts[at].text === '(' && !newWord(ts[at - 1])) { currentHasCall = true; }
+				if (at !== close && ts[at].text !== ',') { if (ts[at].text === '(' && !newWord(ts[at - 1])) { currentHasCall = true; }
 					at = pairs.get(at) ?? at; continue; }
 				if (at > start) {
 					const raw = expression(ts, pairs, start, at);
 					const literal = at === start + 1 && ts[start].kind === 'string'
 						&& /^"(?:[^"]|"")*"$/u.test(ts[start].text) ? ts[start].text.slice(1, -1).replaceAll('""', '"') : undefined;
-					args.push({ index, ...(literal !== undefined && { literalString: literal }), range: { start: ts[start].range.start, end: ts[at - 1].range.end }, expression:
+					args.push({ index, from: start, end: at, ...(literal !== undefined && { literalString: literal }), range: { start: ts[start].range.start, end: ts[at - 1].range.end }, expression:
 						earlierCall && raw.type === 'path' && aliases.has(raw.root.toLowerCase()) ? unknown : bound(raw) });
 					if (raw.type === 'path' && !raw.steps.length && aliases.has(raw.root.toLowerCase()) && !byValue?.has(index)) {
 						const escapes = invalidate.get(close + 1) ?? new Set<string>();
@@ -379,16 +369,16 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 			}
 			const anchor = (receiver ?? t).range.start;
 			const strictShadow = shadowed || !!root && (bareWrites.has(root) || strictModuleVars.has(root));
-			const guardSide = method.conditional ? 'unknown' : !ix.condition[i] ? undefined : ix.guardActive[i] === 1 ? 'client'
-				: ix.guardActive[i] === 2 ? 'server' : 'unknown';
+			const guardSide = method.conditional ? 'unknown' : !conditional ? undefined : conditional.guardMask === 1 ? 'client'
+				: conditional.guardMask === 2 ? 'server' : 'unknown';
 			// A parenthesized collection/bound expression and dynamic execution are not calls
 			// to a BSL method. Still retain nested real calls and the existing argument projection.
-			const neutralExcluded = !dotted && /^(?:из|по|in|to|выполнить|execute)$/iu.test(t.text);
-			calls.push({ key: 'call:' + anchor.line + ':' + anchor.character, method: method.name, side: mode, callee: t.text,
+			const neutralExcluded = !dotted && excludedNeutralWord(t.text);
+			calls.push({ key: 'call:' + anchor.line + ':' + anchor.character, method: method.name, side: mode, callee: t.text, calleeToken: t,
 				receiver: receiver?.text, computed, shadowed, args, ...(platform && { platform }), calleeRange: t.range,
 				argumentCount: close === open + 1 ? 0 : index, receiverShadowed: strictShadow, guardSide, loop: loops.at(-1),
 				...(neutralExcluded && { neutralExcluded: true as const }),
-				...(ix.condition[i] && { availabilityPath: ix.complete ? availabilityPath(ix.availability[i]) : 'other' as const }) });
+				...(conditional && { availabilityPath: ix.complete ? availabilityPath(conditional.availability) : 'other' as const }) });
 		}
 	}
 	if (!complete) { for (const call of calls) { check(); delete call.platform; } }

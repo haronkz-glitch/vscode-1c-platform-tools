@@ -7,6 +7,8 @@ import { checkCancellation, sourceError, SourceDataError } from '../core/sourceE
 import { TargetInputs } from '../sources/freshness/inputs';
 import type { SourceProvider } from '../contracts/sourceProvider';
 import { TargetSources, type ConfigurationCache } from '../execution/targetSources';
+import { FormReadAhead } from '../execution/formModelInput';
+import { usesRequiredFormModel } from '../rules/forms/requiredFormModel';
 import { allowed, dataRequest, type Command, type Operation, type Payload, type Prepared, type Proof, type Ref, type Usage } from './dataProtocol';
 import { validRequest } from './workerProtocol';
 import type { WorkerRules } from './workerRules';
@@ -22,10 +24,12 @@ export class DataSession {
 	private readonly token: FlagToken;
 	private readonly tokens = new Map<string, FlagToken>();
 	private readonly pending = new Set<Promise<unknown>>();
+	private formPreparation?: { readers: Set<string>; requests: Map<Promise<unknown>, FlagToken> };
 	private closed = false;
 
 	constructor(readonly operation: Operation, private readonly project: ProjectRef, provider: Partial<SourceProvider>,
-		configurations: ConfigurationCache, generation: (uri: string) => number, observe: (uri: string) => Promise<void>) {
+		configurations: ConfigurationCache, generation: (uri: string) => number, observe: (uri: string) => Promise<void>,
+		private readonly formAhead = new FormReadAhead()) {
 		const { target, rules, indices } = operation;
 		const flags = new Int32Array(operation.flags);
 		this.token = new FlagToken(flags);
@@ -37,10 +41,31 @@ export class DataSession {
 	refresh() {
 		this.token.refresh();
 		for (const token of this.tokens.values()) { token.refresh(); }
+		const form = this.formPreparation;
+		if (form && (this.token.isCancellationRequested ||
+			![...form.readers].some(id => !this.tokens.get(id)!.isCancellationRequested) &&
+			![...form.requests.values()].some(token => !token.isCancellationRequested))) {
+			this.stopFormPreparation();
+		}
+	}
+
+	retainFormReaders(ids: readonly string[]) {
+		const form = this.formPreparation;
+		if (!form) { return; }
+		for (const id of form.readers) {
+			if (!ids.includes(id)) { form.readers.delete(id); }
+		}
+		this.refresh();
+	}
+
+	private stopFormPreparation() {
+		this.formPreparation = undefined;
+		this.sources.abandonFormPreparation();
 	}
 
 	dispose() {
 		this.closed = true;
+		this.stopFormPreparation();
 		this.token.cancel();
 		for (const token of this.tokens.values()) { token.cancel(); }
 		this.inputs.dispose();
@@ -55,13 +80,19 @@ export class DataSession {
 			sourceVersion: '', files: [], prefetched: [] };
 		const descriptor = freezeSnapshot(target);
 		const selected = new Map<Ref, readonly RuleInput[]>();
+		let formReaders: Set<string> | undefined;
 		for (const ref of command.refs) {
 			try {
 				checkCancellation(this.tokens.get(ref.id)!);
 				const rule = loader.load(ref);
 				if (!rule.sourceKinds.includes(target.sourceKind) || !ref.settings.enabled || rule.supportsTarget?.(descriptor) === false) {
 					result.excluded.push({ id: ref.id });
-				} else { selected.set(ref, rule.prefetch ?? []); }
+				} else {
+					selected.set(ref, rule.prefetch ?? []);
+					if (target.sourceKind === 'form' && ref.kind === 'builtin' && usesRequiredFormModel(rule)) {
+						(formReaders ??= new Set()).add(ref.id);
+					}
+				}
 			} catch (error) { result.excluded.push({ id: ref.id, error: failure(error, 'supportsTargetFailed') }); }
 		}
 		const active = () => {
@@ -69,6 +100,7 @@ export class DataSession {
 			for (const ref of selected.keys()) {
 				if (this.tokens.get(ref.id)!.isCancellationRequested) {
 					selected.delete(ref);
+					formReaders?.delete(ref.id);
 					result.excluded.push({ id: ref.id, error: { code: 'cancelled', message: 'Операция отменена.' } });
 				}
 			}
@@ -94,6 +126,14 @@ export class DataSession {
 		const indices = rules.map(ref => this.operation.indices[this.operation.rules.findIndex(item => item.id === ref.id)]);
 		deliver({ type: 'payload', operationId, indices, task: { project: this.project, target: descriptor,
 			targetUri: this.sources.targetUri, sourceVersion: result.sourceVersion, runId, rules, prefetched } });
+		if (formReaders?.size && !this.closed && !this.token.isCancellationRequested) {
+			for (const id of formReaders) {
+				if (this.tokens.get(id)!.isCancellationRequested) { formReaders.delete(id); }
+			}
+			if (formReaders.size && this.sources.prepareForm(this.formAhead)) {
+				this.formPreparation = { readers: formReaders, requests: new Map() };
+			}
+		}
 		return result;
 	}
 
@@ -107,15 +147,20 @@ export class DataSession {
 		if (shared) { checkCancellation(token); }
 		const read = this.sources.request(request, shared ? this.token : token, this.token, id);
 		this.pending.add(read);
+		if (request.kind === 'readFormParts') { this.formPreparation?.requests.set(read, token); }
 		try {
 			const result = await read;
 			if (shared) { checkCancellation(token); }
 			return result;
-		} finally { this.pending.delete(read); }
+		} finally {
+			this.pending.delete(read);
+			if (this.formPreparation?.requests.delete(read)) { this.refresh(); }
+		}
 	}
 
 	async finish(pairs: Usage[]) {
 		await Promise.allSettled(this.pending);
+		this.stopFormPreparation();
 		const { operationId, target, runId } = this.operation;
 		const proofs: Proof[] = [];
 		for (const usage of pairs) {

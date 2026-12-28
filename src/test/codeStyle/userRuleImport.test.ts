@@ -12,7 +12,7 @@ import * as trust from '../../shared/workspaceTrust';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { deferred } from './helpers';
+import { deferred, within } from './helpers';
 import { loadSubject } from './loadSubject';
 
 const commandId = '1c-platform-tools.codeStyle.importScript';
@@ -190,6 +190,27 @@ suite('Code Style: команда импорта скрипта', () => {
 		assert.equal(await fs.readFile(marker.fsPath, 'utf8'), 'xx');
 		assert.equal(dialogs.length, 1);
 		assert.deepEqual(notifications, ['Правило загружено: Проверка из скрипта']);
+	});
+
+	test('#124: уведомление о v2 и отмена подтверждения API 3', async () => {
+		await fs.mkdir(installed.fsPath, { recursive: true });
+		const old = path.join(installed.fsPath, 'old.cjs');
+		const legacy = (await fs.readFile(source.fsPath, 'utf8')) + 'module.exports.apiVersion = 2; module.exports.version = "0.9.0";';
+		await fs.writeFile(old, legacy);
+		start();
+		assert.match(await within(warning.promise), /неактивных копий.*API 3.*ID/);
+		assert.deepEqual(loaded(), []);
+		select = async () => [source];
+		confirm = async action => action;
+		replace = choices => choices.find(item => item.isCloseAffordance);
+		await run();
+		assert.match(replacePrompt?.message ?? '', /неактивную копию.*API 3.*ID/);
+		assert.ok(replacePrompt?.options.detail?.includes(ruleId));
+		assert.match(replacePrompt?.options.detail ?? '', /0\.9\.0[\s\S]*1\.0\.0[\s\S]*копия.*на диске.*настройки/);
+		assert.deepEqual(loaded(), []);
+		assert.deepEqual(await fs.readdir(installed.fsPath), ['old.cjs']);
+		assert.equal(await fs.readFile(old, 'utf8'), legacy);
+		assert.deepEqual([notifications, errors], [[], []]);
 	});
 
 	test('ID-020-08-0002 ID-020-08-0003: да заменяет скрипт под другим именем, нет, отмена и Esc сохраняют старую копию', async () => {

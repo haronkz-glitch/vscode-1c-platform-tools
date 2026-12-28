@@ -8,7 +8,7 @@ const select:BslExportsSelection = {requests:[{kind:'export',receiverName:server
 const script = (before='', args='', after='') => ['Procedure Run('+args+')',before+'Probe();',after,'EndProcedure'];
 const both = {...clientFlags,server:true};
 const chosen = async (fixture:ReturnType<typeof task119Context>, s=select)=>{
-	const result = await fixture.context.analyzeBslExports(s);
+	const result = await fixture.context.bsl.exports(s);
 	assert.ok(result.status==='ready',JSON.stringify(result));
 	return result.records;
 };
@@ -18,7 +18,7 @@ suite('Task 119: B3, проспективные экспорты без суще
 		const fixture = task119Context(script());
 		for (const key of [Symbol('extra'), 'extra']) {
 			const invalid = Object.defineProperty({...select}, key, {value:true});
-			await assert.rejects(chosen(fixture, invalid), /Некорректная выборка analyzeBslExports/u);
+			await assert.rejects(chosen(fixture, invalid), /Некорректная выборка bsl\.exports/u);
 		}
 		assert.equal(fixture.counts.properties, 0);
 	});
@@ -35,7 +35,7 @@ suite('Task 119: B3, проспективные экспорты без суще
 		const records = await chosen(fixture, {requests:[request,{...request,receiverName:server.toUpperCase()}]});
 		assert.deepEqual(records,[{...request,sites:[{...site,visibility:'clear',contexts:['server'],contextComplete:true}]}]);
 		await assert.rejects(chosen(fixture, {requests:[request,{...request,sites:[{...site,position:{line:1,character:1}}]}]}),
-			/Некорректная выборка analyzeBslExports/u);
+			/Некорректная выборка bsl\.exports/u);
 		assert.deepEqual([fixture.counts.properties,fixture.counts.index], [0,0]);
 	});
 	test('Неоднозначный состав провайдера не разрешает выбор произвольного экспорта', async () => {

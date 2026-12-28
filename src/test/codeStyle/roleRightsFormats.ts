@@ -317,11 +317,13 @@ export async function checkRoleRightsFormat(e: Environment, format: 'designer' |
 	}
 }
 
-export function metadataRuntime(root: string, jar: string) {
+export function metadataRuntime(root: string, jar: string, ...otherRoots: string[]) {
+	const roots = [root, ...otherRoots];
 	const getConfiguration = vscode.workspace.getConfiguration;
 	return mock.method(vscode.workspace, 'getConfiguration', (...[section, scope]: Parameters<typeof getConfiguration>) => {
 		const settings = getConfiguration(section, scope);
-		if (section !== '1c-platform-tools' || !(scope instanceof vscode.Uri) || !sameProjectRoot(scope.fsPath, root)) { return settings; }
+		if (section !== '1c-platform-tools' || !(scope instanceof vscode.Uri) ||
+			!roots.some(candidate => sameProjectRoot(scope.fsPath, candidate))) { return settings; }
 		const paths: Record<string, string> = {
 			'components.path.metadataJar': jar, 'components.path.java': process.env.MD_SPARROW_JAVA ?? 'java',
 		};

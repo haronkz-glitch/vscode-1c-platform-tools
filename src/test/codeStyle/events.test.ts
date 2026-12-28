@@ -426,7 +426,7 @@ suite('Code Style: события', () => {
 			store.applySourceScope(project.key, new Set([source.key]));
 			assert.ok(await store.commit(withFacts({ ...await e.ticket(1, 'test-b'), project }), [e.issue('text', 'test-b')]));
 			const run = async (sequence: number, expected: string) => {
-				const probe = rule('test-a', { requires: ['metadata.members'], minPlatformToolsVersion: '0.9.40-rev9',
+				const probe = rule('test-a', { requires: ['metadata.members'],
 					async check({ metadata }) {
 						const answer = await metadata.members('Catalog.Goods', { select: 'types', names: ['Value'] });
 						assert.ok(answer.status === 'ready' && 'fields' in answer);

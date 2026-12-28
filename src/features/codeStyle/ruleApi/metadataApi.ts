@@ -5,10 +5,12 @@ import { createCache, createSourceCache } from '../cache/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { scopedMembers } from './metadataApiMembers';
 import { roleRightsResult } from './roleRightsResult';
-import { normalizeRoleRightsSelection, selectRoleRights, validRoleRightsSelection, type RoleRightsSelection } from '../core/metadata/roleRights';
+import type { RoleRightsIndex } from './roleRightsIndex';
+import {
+	normalizeRoleRightsSelection, selectRoleRights, validRoleRightsSelection, type RoleRightsData, type RoleRightsSelection,
+} from '../core/metadata/roleRights';
 import { restoreRoleRights } from '../core/requests/roleRightsTransport';
 import { metadataMemberTransport } from '../core/requests/metadataMemberTransport';
-import { SourceDataError } from '../core/sourceError';
 import {
 	isMetadataRepresentation, metadataRequestKey, roleRequestKey, validMembersSelection, validMetadataRef, validMetadataTypeAddress, propertiesSelection,
 	validTypeDescription,
@@ -22,7 +24,7 @@ import type {
 } from '../contracts/metadata';
 import type { MetadataObjectRef, ProjectRef, TargetDescriptor } from '../contracts/targets';
 
-const skipped = { status: 'skipped', reason: 'Цель, объект или описание типа метаданных недоступны.' } as const;
+const skipped = Object.freeze({ status: 'skipped', reason: 'Цель, объект или описание типа метаданных недоступны.' });
 
 function metadataReference(ref: MetadataObjectRef): MetadataObjectRef {
 	return typeof ref === 'string' ? ref : { sourceKey: ref.sourceKey, targetKey: ref.targetKey, ...(ref.view && { view: ref.view }) };
@@ -34,6 +36,7 @@ export class TargetMetadata {
 	private readonly settling = new WeakSet<Promise<unknown>>();
 	private readonly rights = createCache<string, Promise<RoleRightsRead>>();
 	private readonly fullRights = new Map<string, RoleRightsRead>();
+	private readonly rightsIndexes = new WeakMap<RoleRightsData, RoleRightsIndex>();
 	readonly known = new WeakSet<object>();
 	private readonly visited = new WeakSet<object>();
 
@@ -54,7 +57,7 @@ export class TargetMetadata {
 	}
 
 	forRule(ruleId: string, usedMetadataReads: Set<string>, usedRoleUris: Set<string>, assertActive: () => void,
-		track: <T>(promise: Promise<T>) => Promise<T>, revision9: boolean): Readonly<MetadataApi> {
+		track: <T>(promise: Promise<T>) => Promise<T>): Readonly<Required<MetadataApi>> {
 		const { target, source, metadataReads, metadataTransport, rights, fullRights } = this;
 		const observe = <T>(promise: Promise<T>) => {
 			this.settling.add(promise);
@@ -88,7 +91,7 @@ export class TargetMetadata {
 			track((async (): Promise<MetadataMembersReadResult> => {
 				assertActive();
 				if (!supported || selection !== undefined && !validMembersSelection(selection)) { return skipped; }
-				if (isKnown(ref)) { return read(scoped.readType(ref, selection, !revision9)); }
+				if (isKnown(ref)) { return read(scoped.readType(ref, selection)); }
 				return validMetadataRef(ref) ? read(scoped.readOwner(ref, undefined, selection)) : skipped;
 			})())) as MetadataApi['members'];
 		const resolveMember: MetadataApi['resolveMember'] = (type, name) => track((async (): ReturnType<MetadataApi['resolveMember']> => {
@@ -99,7 +102,7 @@ export class TargetMetadata {
 			return await read(Promise.resolve({ status: 'ready', member, complete: member.presenceComplete && member.typeComplete,
 				incomplete: member.type.incomplete[0] }));
 		})());
-		return Object.freeze<MetadataApi>({
+		return Object.freeze<Required<MetadataApi>>({
 			list: (kind, options) => track((async () => {
 				assertActive();
 				if (options !== undefined && (!options || options.view !== 'composed' ||
@@ -192,7 +195,7 @@ export class TargetMetadata {
 				}
 				const results = plans.map(({ type, name }) => resolveMember(type, name));
 				void batch.send(source, ruleId);
-				return results;
+				return Object.freeze(results);
 			},
 			supportsRoleRightsObjectKinds: true,
 			roleRights: (...args: [] | [MetadataObjectRef | RoleRightsSelection] | [MetadataObjectRef, RoleRightsSelection]) => track((async () => {
@@ -225,11 +228,8 @@ export class TargetMetadata {
 				const { snapshot, uris } = result;
 				if (!normalized && snapshot.status === 'ready') { fullRights.set(role, result); }
 				assertActive();
-				if (!revision9 && snapshot.status === 'ready' && snapshot.incomplete?.key === 'role-rights-source-unverified') {
-					throw new SourceDataError('ruleApiMigrationRequired', 'Обновите скрипт правила для работы с неполными правами роли в 0.9.40-rev9.');
-				}
 				for (const uri of uris) { usedRoleUris.add(uri); }
-				return roleRightsResult(snapshot, assertActive);
+				return roleRightsResult(snapshot, assertActive, this.rightsIndexes);
 			})()),
 		});
 	}

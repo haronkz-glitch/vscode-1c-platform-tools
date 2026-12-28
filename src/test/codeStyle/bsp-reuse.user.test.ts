@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import type { RuleContext } from '../../features/codeStyle/contracts/rule';
 import type { RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
-import { type ModuleFixture } from './bspRuleHelpers';
+import { observeSyntax, type ModuleFixture } from './bspRuleHelpers';
 import { clientFlags, flags, task119Context, providerScripts, server as serverModule, shared } from './task119Fixtures';
 import { token } from './helpers';
 import { ruleCancellation } from './ruleCancellation';
@@ -62,10 +62,10 @@ const mixedIssues = [[0, 'Сообщить'], [1, 'СообщениеПольз�
 suite('Code Style: пользовательское правило bsp-reuse', () => {
 	test('B1: CommonJS, новый ID, предупреждение, Worker и девять включённых опций', () => {
 		assert.equal(existsSync(path.resolve(__dirname,'../../../user-rules/bsp-user-messages.js')),false);
-		assert.equal(rule.apiVersion, 2);
-		assert.equal(rule.version, '2.0.0');
-		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev21');
-		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation', 'moduleInfo', 'readCommonModuleFlags', 'createBranchTracker', 'analyzeBslFlow', 'analyzeBslExports']);
+		assert.equal(rule.apiVersion, 3);
+		assert.equal(rule.version, '2.1.1');
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev19');
+		assert.deepEqual(rule.requires, ['bsl.callSites', 'checkCancellation', 'bsl.moduleInfo', 'bsl.readCommonModuleFlags', 'bsl.flow', 'bsl.exports']);
 		for (const key of Object.keys(optionTitles)) { assert.ok(rule.options?.[key], key); }
 		assert.deepEqual(
 			[rule.id, rule.title, rule.area, rule.category, rule.sourceKinds, rule.defaultEnabled, rule.defaultSeverity, execution],
@@ -105,10 +105,8 @@ suite('Code Style: пользовательское правило bsp-reuse', (
 	test('ID-042-07-0004: имена конструкторов не считаются глобальными вызовами при обеих настройках', async () => {
 		const lines = ['А = нОвЫй Сообщить(); Б = NeW Message(); Объект.Message();'];
 		for (const checkUserMessageConstructor of [true, false]) {
-			await assertIssues(lines, [], {
-				...contextFor(lines, { name: 'Общий' }, { checkUserMessageConstructor }),
-				readCommonModuleFlags: async () => assert.fail('Нет нарушения для чтения свойств'),
-			});
+			await assertIssues(lines, [], contextFor(lines, { name: 'Общий' }, { checkUserMessageConstructor },
+				{ routes: { readCommonFlags: async () => assert.fail('Нет нарушения для чтения свойств') } }));
 		}
 	});
 
@@ -236,36 +234,29 @@ suite('Code Style: пользовательское правило bsp-reuse', (
 		for (const [index, option] of Object.keys(optionTitles).entries()) {
 			await assertIssues(mixed, mixedIssues.filter((_, current) => index !== current), contextFor(mixed, {}, { [option]: false }));
 		}
-		await assertIssues(mixed, [], {
-			...contextFor(mixed, {}, { checkGlobalMessage: false, checkUserMessageConstructor: false, checkDeprecatedBspCall: false }),
-			analyzeBsl: async () => assert.fail('При выключенных опциях анализатор не вызывается'),
-			analyzeBslFlow: async () => assert.fail('При выключенных опциях локальные факты не запрашиваются'),
-			analyzeBslExports: async () => assert.fail('При выключенных опциях экспорт не запрашивается'),
-		});
+		const context = contextFor(mixed, {}, { checkGlobalMessage: false, checkUserMessageConstructor: false, checkDeprecatedBspCall: false });
+		const fail = async () => assert.fail('При выключенных опциях анализатор не вызывается');
+		await assertIssues(mixed, [], { ...context, bsl: { ...context.bsl, callSites: fail, flow: fail, exports: fail } });
 	});
 
 	test('Запрашивает общий анализ один раз, передаёт штатный пропуск и учитывает отмену', async () => {
 		const context = contextFor(mixed);
 		let analysisCount = 0;
 		await assertIssues(mixed, mixedIssues, contextFor(mixed, {}, {}, {context:{
-			analyzeBsl: async () => { analysisCount++; return context.analyzeBsl(); },
+			bsl: { ...context.bsl, callSites: observeSyntax(context, () => { analysisCount++; }) },
 		}}));
 		assert.equal(analysisCount, 1);
 		assert.deepEqual(await rule.check(contextFor([...mixed, 'Text = "Unclosed'])), { status: 'skipped' });
 
 		const cancellation = { ...token, isCancellationRequested: true };
 		await assert.rejects(async () => rule.check({
-			...context, ...ruleCancellation(cancellation), analyzeBsl: async () => assert.fail('Проверка уже отменена'),
+			...context, ...ruleCancellation(cancellation), bsl: { ...context.bsl, callSites: async () => assert.fail('Проверка уже отменена') },
 		}), /отменена/iu);
 		cancellation.isCancellationRequested = false;
 		await assert.rejects(async () => rule.check({
 			...context,
 			...ruleCancellation(cancellation),
-			analyzeBsl: async () => {
-				const analysis = await context.analyzeBsl();
-				cancellation.isCancellationRequested = true;
-				return analysis;
-			},
+			bsl: { ...context.bsl, callSites: observeSyntax(context, () => { cancellation.isCancellationRequested = true; }) },
 		}), /отменена/iu);
 	});
 	test('B2: подтверждённый новый метод без устаревшего экспорта; private, unknown и затенение исходного имени', async () => {
@@ -303,7 +294,7 @@ suite('Task 119: правила замены коллекций БСП', () => {
 			checkGlobalMessage:false,checkUserMessageConstructor:false,checkDeprecatedBspCall:false,...(off && {[off]:false}),
 		});
 		// The real analyzer is used to project local BSL; the script must not need its message parser.
-		const issues = await rule.check({...test.context,analyzeBsl:async()=>assert.fail('Не нужен анализ сообщений')});
+		const issues = await rule.check({...test.context,bsl:{...test.context.bsl,callSites:async()=>assert.fail('Не нужен анализ сообщений')}});
 		assert.ok(Array.isArray(issues));
 		assert.equal(issues.length,expected ? 1 : 0,script);
 		if (expected) {

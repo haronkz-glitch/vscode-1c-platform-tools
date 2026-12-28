@@ -128,7 +128,7 @@ suite('Code Style: Planner', () => {
 			const inventory = await provider.enumerate(e.project, {}, token);
 			assert.deepEqual(inventory.errors.map(error => error.code), ['metadataTypeDefinitionMissing']);
 			const role = inventory.targets.find(target => target.objectType === 'Role' && target.name === 'Test')!;
-			const probe = rule('test-53', { minPlatformToolsVersion: '0.9.40-rev9', sourceKinds: ['metadata'], check: async ({ metadata }) => {
+			const probe = rule('test-53', { sourceKinds: ['metadata'], check: async ({ metadata }) => {
 				const facts = [];
 				for (const options of [undefined, { view: 'composed' }] as const) {
 					for (const kind of ['Role', 'Document', 'DefinedType']) {
@@ -1075,10 +1075,10 @@ suite('Code Style: Planner', () => {
 			if (!jar) { this.skip(); }
 			this.timeout(60_000);
 			addBsp();
-			const probe = rule('probe', { minPlatformToolsVersion: '0.9.40-rev9', requires: ['readCommonModuleFlags'] });
+			const probe = rule('probe', { requires: ['bsl.readCommonModuleFlags'] });
 			addScript(await e.write('probe.cjs', `module.exports = { ...${JSON.stringify(probe)},
 				async check(ctx) {
-					const flags = await ctx.readCommonModuleFlags();
+					const flags = await ctx.bsl.readCommonModuleFlags();
 					return [{ message: JSON.stringify(flags ?? null), location: { uri: ctx.target.uri, range: ${JSON.stringify(e.issue().location.range)} } }];
 				}
 			};`));

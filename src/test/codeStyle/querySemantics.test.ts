@@ -21,6 +21,16 @@ import { scalarQueryFixture, analyzeNames, balance, conflicts, goods, itemRef, i
 import { readVirtualTableFixture } from './virtualTableFiltersFixture';
 
 const token = { isCancellationRequested: false };
+
+// Эталоны #65 и #79 записаны до появления номеров инструкций в #126.
+function legacySnapshot(result: QuerySemanticAnalysisResult) {
+	assert.equal(result.status, 'ready');
+	for (const pkg of result.model.packages) {
+		pkg.instructions.forEach((instruction, i) => assert.equal(instruction.instructionIndex, i));
+	}
+	return JSON.stringify(result, (key, value) => key === 'instructionIndex' ? undefined : value);
+}
+
 function resolved(binding: QueryFieldBinding) {
 	assert.notEqual(binding.kind, 'unknown');
 	if (binding.kind === 'unknown') { throw new Error('Ожидалось разрешённое поле'); }
@@ -150,7 +160,7 @@ suite('Code Style: семантика запросов', () => {
 				const control: QuerySemanticAnalysisResult = await analyzeQuerySemantics(syntax, token,
 					async () => ({ ...schema, fields: [...fields] }), undefined, [fact]);
 				assert.deepEqual(result, control, query);
-				baseline.update(JSON.stringify(result));
+				baseline.update(legacySnapshot(result));
 				const before = builds;
 				const clone = freezeSnapshot(structuredClone(result));
 				assert.deepEqual(clone, result);
@@ -214,7 +224,7 @@ suite('Code Style: семантика запросов', () => {
 		assert.equal(pkg.scopes[0].fields.length, 4);
 	});
 
-	test('API 2: пустая или недоступная схема сохраняет режим и пустой список проблем имён', async () => {
+	test('API 3: пустая или недоступная схема сохраняет режим и пустой список проблем имён', async () => {
 		const text = queryModule(`SELECT 1 FROM ${items}`);
 		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
 		const schema = await readSchema(items.split('.'));
@@ -543,7 +553,7 @@ suite('Code Style: семантика запросов', () => {
 			assert.equal(groups.length, 0);
 			const reads = new Set<string>();
 			const result = await analyze('test', load, reads, { facts: ['nameProblems'] });
-			baseline.update(JSON.stringify(result));
+			baseline.update(legacySnapshot(result));
 			assert.deepEqual([...reads], expected.flat().map(name => 'table:' + name.toLowerCase()));
 			await analyze('cached', load, new Set(), { facts: ['conditions'] });
 			assert.deepEqual(groups, expected, query);
@@ -1013,6 +1023,7 @@ suite('Code Style: семантика запросов', () => {
 			const { expression } = outer.where;
 			assert.equal(expression.kind, 'membership');
 			assert.equal(expression.right.kind, 'subquery');
+			assert.equal(Object.hasOwn(expression.right.query, 'instructionIndex'), false);
 			assert.deepEqual(operand(outer.where, expression.right).possibleSourceIds, correlated ? [outer.sources[0].id] : []);
 		}
 	});

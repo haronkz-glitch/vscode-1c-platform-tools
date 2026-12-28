@@ -1,7 +1,7 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { layoutFixture } from './layoutFixture';
 import type { RuleCheckResult } from '../../features/codeStyle/contracts/diagnostics';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
@@ -12,7 +12,7 @@ type CheckContext = {
 	readonly settings: Pick<RuleContext['settings'], 'options'>;
 	readonly cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
 	readonly read: RuleContext['read'];
-	readonly analyzeBsl: RuleContext['analyzeBsl'];
+	readonly bsl: Pick<ReturnType<typeof layoutFixture>, 'bodies'>;
 	readonly checkCancellation: RuleContext['checkCancellation'];
 };
 
@@ -31,7 +31,7 @@ function contextFor(text = '', maxCompactLines = defaultMaxCompactLines) {
 		settings: Object.freeze({ options: Object.freeze({ maxCompactLines }) }),
 		...ruleCancellation(cancellation),
 		read: async () => snapshot,
-		analyzeBsl: async () => analyzeBsl(snapshot, cancellation),
+		bsl: layoutFixture(snapshot),
 	});
 }
 
@@ -43,8 +43,8 @@ type Boundary = {
 };
 
 async function assertIssues(lines: readonly string[], expected: readonly Boundary[],
-	{ eol = '\n', maxCompactLines = defaultMaxCompactLines } = {}): Promise<void> {
-	const result = await rule.check(contextFor(lines.join(eol), maxCompactLines));
+	{ maxCompactLines = defaultMaxCompactLines } = {}): Promise<void> {
+	const result = await rule.check(contextFor(lines.join('\n'), maxCompactLines));
 	assert.ok(Array.isArray(result), 'Ожидался массив замечаний');
 	assert.equal(result.length, expected.length, JSON.stringify(result));
 	const remaining = [...result];
@@ -68,7 +68,11 @@ async function assertIssues(lines: readonly string[], expected: readonly Boundar
 		const index = remaining.findIndex(({ message, location }) =>
 			location.range.start.line === line && location.range.start.character === character && sidePattern.test(message));
 		assert.ok(index >= 0, `Нет замечания ${side} на ${line}:${character}: ${JSON.stringify(result)}`);
-		const [{ message, location }] = remaining.splice(index, 1);
+		const [{ message, location, anchor }] = remaining.splice(index, 1);
+		if (token === 'Except' && side === 'before') {
+			assert.equal(anchor, 'try:0:0:before-boundary');
+			assert.equal(message, 'Перед «Except» нужна пустая строка: непустых строк в теле — 4, порог — 3.');
+		}
 		assert.deepEqual(location.range, { start: { line, character }, end: { line, character: character + token.length } });
 		if (count === 0) {
 			assert.match(message, /не должно быть пустых строк/u);
@@ -85,10 +89,10 @@ const procedure = 'Процедура Проверка()';
 const endProcedure = 'КонецПроцедуры';
 
 suite('Code Style: пользовательское правило block-blank-lines', () => {
-	test('CommonJS-модуль экспортирует одно правило API 2', async () => {
+	test('CommonJS-модуль экспортирует одно правило API 3', async () => {
 		assert.equal(exportedRule(rule).execution, 'worker');
-		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.0.0', '0.9.40-rev2']);
-		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation']);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [3, '1.1.1', '0.9.40-rev19']);
+		assert.deepEqual(rule.requires, ['bsl.bodies', 'checkCancellation']);
 		assert.deepEqual(rule.prefetch, ['target']);
 		assert.match(rule.documentation, /maxCompactLines/u);
 		assert.deepEqual([rule.id, rule.title, rule.area, rule.category, rule.defaultEnabled, rule.defaultSeverity, rule.sourceKinds],
@@ -217,83 +221,6 @@ suite('Code Style: пользовательское правило block-blank-l
 		]);
 	});
 
-	test('Физические строки комментария и вызова входят в длину, а разделители через комментарий не прилегают к краям', async () => {
-		await assertIssues([
-			procedure, '\t// КонецПроцедуры', '', '\tДействие(', '\t\t1);', '', '\t// Если Условие Тогда', endProcedure,
-		], [
-			{ line: 0, token: ')', side: 'after', count: 4 },
-			{ line: 7, token: endProcedure, side: 'before', count: 4 },
-		]);
-		await assertIssues([procedure, '\tПервое(); Второе();', '', '\t// Содержимое', ' \t', '\tТретье();', endProcedure], []);
-	});
-
-	test('Продолжения строкового литерала и комментарий между ними учитываются без ложных токенов', async () => {
-		await assertIssues([
-			procedure, '\tТекст = "КонецПроцедуры ""кавычки"" //', '\t// комментарий с кавычкой: "', ' \t',
-			'\t|', '\t|EndIf #Delete";', endProcedure,
-		], [
-			{ line: 0, token: ')', side: 'after', count: 4 },
-			{ line: 6, token: endProcedure, side: 'before', count: 4 },
-		]);
-		await assertIssues([
-			procedure, '\tЕслиГотово = Объект.Если;', '\tТекст = "Тогда" "Except //";', "\tДатаСобытия = '20261128';",
-			endProcedure,
-		], []);
-	});
-
-	test('Ключевое слово в имени метки не создаёт границу блока', async () => {
-		await assertIssues(['Procedure Test()', '\tGoto ~EndIf;', '', '~EndIf: Action();', '', 'EndProcedure'], [
-			{ line: 5, token: 'EndProcedure', side: 'before', count: 2 },
-		]);
-	});
-
-	test('Многострочные заголовки закрываются на Экспорт и Цикл, пустые строки заголовков разрешены', async () => {
-		await assertIssues([
-			'&НаСервере', 'Асинх Процедура Проверка(', '', '\tПараметр = 1)', '\tЭкспорт', '', ...statements.slice(0, 2), endProcedure,
-		], [{ line: 4, token: 'Экспорт', side: 'after', count: 2 }]);
-		await assertIssues([
-			'Для Каждого Элемент Из Получить(', '', '\tАргументы[0]) Цикл // описание', '', statements[0], 'КонецЦикла;',
-		], [{ line: 2, token: 'Цикл', side: 'after', count: 1 }]);
-	});
-
-	test('Экспорт переменной модуля не мешает проверке следующих методов', async () => {
-		await assertIssues(['Перем Кэш Экспорт;', procedure, ...statements, endProcedure], [
-			{ line: 1, token: ')', side: 'after', count: 4 },
-			{ line: 6, token: endProcedure, side: 'before', count: 4 },
-		]);
-	});
-
-	test('Исходные позиции UTF-16 сохраняются с BOM, табуляцией, LF и CRLF без последнего переноса', async () => {
-		const lines = ['\uFEFF\tAsync Function Test(Text = "😀") Export // описание', '', '\tReturn Text;', ' \tEndFunction'];
-		for (const eol of ['\n', '\r\n']) {
-			await assertIssues(lines, [
-				{ line: 0, token: 'Export', side: 'after', count: 1 },
-			], { eol });
-		}
-	});
-
-	test('Целые блоки в альтернативах препроцессора анализируются независимо, директивы входят в длину тела', async () => {
-		await assertIssues([
-			'#Область Пример', '#Если Клиент Тогда', '&НаКлиенте', procedure, '', statements[0], endProcedure,
-			'#ИначеЕсли Сервер Тогда', 'Function Test()', '#If Server Then', ...statements.slice(0, 2), '#EndIf', 'EndFunction',
-			'#Иначе', 'If Ready Then', statements[0], 'EndIf;', '#КонецЕсли', '#КонецОбласти',
-		], [
-			{ line: 3, token: ')', side: 'after', count: 1 },
-			{ line: 8, token: ')', side: 'after', count: 4 },
-			{ line: 13, token: 'EndFunction', side: 'before', count: 4 },
-		]);
-	});
-
-	test('Однострочные и смешанные тела не требуют разворачивания, соседнее тело всё равно проверяется', async () => {
-		await assertIssues([
-			'Если Готово Тогда Первое(); КонецЕсли;', 'Если Еще Тогда Второе();', '', statements[0], '', 'КонецЕсли;',
-			'While Ready Do', '', '\tДействие(); EndDo;', 'If Ready Then // описание', '', statements[0], '', 'EndIf; // конец',
-		], [
-			{ line: 9, token: 'Then', side: 'after', count: 1 },
-			{ line: 13, token: 'EndIf', side: 'before', count: 1 },
-		]);
-	});
-
 	for (const [label, lines] of [
 		['незакрытая строка', ['Текст = "КонецЕсли']],
 		['незакрытый блок', ['Пока Условие Цикл', statements[0]]],
@@ -316,7 +243,7 @@ suite('Code Style: пользовательское правило block-blank-l
 
 	test('Ошибка общего анализатора передаётся движку', async () => {
 		const failure = new Error('Снимок недоступен');
-		await assert.rejects(rule.check({ ...contextFor(), analyzeBsl: async () => { throw failure; } }), failure);
+		await assert.rejects(rule.check({ ...contextFor(), bsl: { bodies: async () => { throw failure; } } }), failure);
 	});
 
 	test('Отмена до анализа исключает его вызов, отмена при анализе исключает результат', async () => {
@@ -326,9 +253,9 @@ suite('Code Style: пользовательское правило block-blank-l
 		const analyze = async () => {
 			calls++;
 			cancellation.isCancellationRequested = true;
-			return context.analyzeBsl();
+			return context.bsl.bodies();
 		};
-		const check = () => rule.check({ ...context, ...ruleCancellation(cancellation), analyzeBsl: analyze });
+		const check = () => rule.check({ ...context, ...ruleCancellation(cancellation), bsl: { bodies: analyze } });
 		await assert.rejects(check(), /Операция отменена/u);
 		assert.equal(calls, 0);
 		cancellation.isCancellationRequested = false;

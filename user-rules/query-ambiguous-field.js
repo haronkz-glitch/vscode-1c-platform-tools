@@ -4,11 +4,11 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'query-ambiguous-field',
-	version: '1.2.0',
-	minPlatformToolsVersion: '0.9.40-rev9',
-	requires: ['analyzeQuerySemantics', 'checkCancellation'],
+	version: '1.3.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['sdbl.packages', 'checkCancellation'],
 	title: 'Неоднозначное поле в запросе',
 	description: 'Выявляет доказанную неоднозначность обращения к полю статического запроса 1С, указывает причину и возможное устранение.',
 	area: 'queries',
@@ -27,13 +27,14 @@ const documentation = `В статических запросах сохранё
 учтите имена результата, которые используются за пределами запроса.
 
 Для каждого места обращения выводится одно замечание с подтверждёнными трактовками.
+Для разрешения имён используются схемы таблиц проекта.
 Отсутствующее поле или недостаток сведений о схеме сами по себе замечания не вызывают.
 Динамический текст и пакеты, которые анализатор не разобрал, пропускаются.
 Дополнительных параметров и автоматического исправления нет.`;
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.2.0. Запрашивает проблемы имён и отражает обращения с недостаточными данными в сводке проверки.';
+const changes = '1.3.1 — правило использует sdbl.packages API 3.';
 //#endregion
 
 //#region Сообщения
@@ -113,15 +114,15 @@ function messageFor(problem) {
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeQuerySemantics({ facts: ['nameProblems'] });
+	const result = await context.sdbl.packages({ include: { semantics: { facts: ['nameProblems'] } } });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
-	const { uri } = result.model;
+	const { uri } = result;
 	const seen = new Set();
 	const issues = [];
 	let incomplete = false;
-	for (const { nameProblems } of result.packages) {
+	for (const { semantics: { nameProblems } } of result.packages) {
 		checkCancellation();
 		for (const problem of nameProblems) {
 			checkCancellation();

@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { validateRule } from '../core/ruleCatalog/validateRule';
 import type { RuleDefinition } from '../contracts/rule';
 
+export { inactiveRuleIdentity } from '../core/ruleCatalog/validateRule';
+
 export function forgetRuleModule(moduleId: string): void {
 	delete require.cache[moduleId];
 }

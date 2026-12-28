@@ -83,7 +83,7 @@ export function scopedMembers(read: Read) {
 			return { alternative, schema: schema?.status === 'ready' ? schema : undefined };
 		}),
 	);
-	const full = (type: MetadataValueType, results: Awaited<ReturnType<typeof schemas>>, legacy: boolean): MetadataMembersResult => {
+	const full = (type: MetadataValueType, results: Awaited<ReturnType<typeof schemas>>): MetadataMembersResult => {
 		const names = new Map<string, string>();
 		for (const { schema } of results) {
 			if (!schema || !('members' in schema)) { continue; }
@@ -100,9 +100,6 @@ export function scopedMembers(read: Read) {
 			}
 		}
 		const coverage = [...names.values()].sort(compareText).map(name => resolveMember(type, name, results));
-		if (legacy && coverage.some(field => field.present.length > 1)) {
-			return { status: 'skipped', reason: 'Обновите правило для 0.9.40-rev9 и используйте coverage или выборку types для одноимённых членов составного типа.' };
-		}
 		const complete = type.complete && results.every(({ alternative, schema }) => !applicable(alternative) || schema?.complete);
 		return { status: 'ready', complete, coverage,
 			members: [...new Set(coverage.flatMap(field => field.present.length === 1 ? [field.present[0].member!] : []))],
@@ -121,10 +118,10 @@ export function scopedMembers(read: Read) {
 			if (pending) { return { local: true, pending } as const; }
 			return { local: false, object, section, selection: { select: 'types', names: [field] } } as const;
 		},
-		async readType(type: MetadataValueType, selection: MetadataMembersSelection | undefined, legacy: boolean): Promise<MetadataMembersReadResult> {
+		async readType(type: MetadataValueType, selection: MetadataMembersSelection | undefined): Promise<MetadataMembersReadResult> {
 			if (selection && selection.select !== 'names' && !selection.names.length) { return selectedResult(selection, []); }
 			const results = await schemas(type, selection);
-			if (!selection) { return full(type, results, legacy); }
+			if (!selection) { return full(type, results); }
 			if (selection.select === 'names') {
 				const names = new Map<string, string>();
 				for (const { schema } of results) {

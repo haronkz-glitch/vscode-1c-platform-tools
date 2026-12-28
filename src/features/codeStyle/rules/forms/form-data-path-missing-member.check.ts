@@ -1,9 +1,9 @@
 import { PLATFORM_TOOLS_VERSION } from '../../core/ruleCatalog/ruleVersions';
-import type { RuleDefinition } from '../../contracts/rule';
 import { formRuleResult } from './formRuleResult';
+import { requiresFormModel } from './requiredFormModel';
 
-export const formDataPathMissingMemberRule: RuleDefinition = {
-	apiVersion: 2,
+export const formDataPathMissingMemberRule = requiresFormModel({
+	apiVersion: 3,
 	version: '1.0.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,
 	id: 'form-data-path-missing-member',
@@ -46,4 +46,4 @@ export const formDataPathMissingMemberRule: RuleDefinition = {
 			})),
 		);
 	},
-};
+});

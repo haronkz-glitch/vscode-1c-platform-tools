@@ -1,9 +1,11 @@
-import { callbackEngine } from './callbackEngine';
+import { fixturePath } from '../fixtures/helpers/fixturePath';
+import { callbackEngine, localMemberAnalysis, localMemberRule } from './callbackEngine';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { createModuleInfo } from '../../features/codeStyle/analysis/bsl/moduleInfo';
+import { memberAccessIndex } from '../../features/codeStyle/analysis/bsl/memberAccesses';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { matchMember, objectType, resolveValueType, unknownType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { MetadataMember, MetadataTypeDescription } from '../../features/codeStyle/analysis/metadata/valueTypes';
@@ -12,7 +14,7 @@ import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { TargetMetadata } from '../../features/codeStyle/ruleApi/metadataApi';
 import type { MetadataObjectIdentity, MetadataObjectRef } from '../../features/codeStyle/contracts/targets';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
-import type { RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
+import type { UncheckedReason } from '../../features/codeStyle/contracts/diagnostics';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
 import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadata/metadataSource';
 import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
@@ -48,7 +50,7 @@ const types = [
 	['ChartOfAccounts', 'Код'], ['ChartOfCalculationTypes', 'Код'], ['BusinessProcess', 'Дата'], ['Task', 'Дата'],
 ] as const satisfies readonly (readonly [Kind, string])[];
 
-type Expected = readonly [line: number, selection: string, attribute?: string];
+type Expected = readonly [line: number, receiver: string, selection: string, attribute?: string, access?: 'read' | 'write'];
 
 suite('Code Style: пользовательское правило read-attributes-by-reference', () => {
 	let e: Environment;
@@ -116,42 +118,46 @@ suite('Code Style: пользовательское правило read-attribut
 				}
 				default: return assert.fail('Неожиданный запрос метаданных ' + request.kind);
 			}
-		})).forRule(script.id, new Set(), new Set(), cancellation.checkCancellation, promise => promise, false);
+		})).forRule(script.id, new Set(), new Set(), cancellation.checkCancellation, promise => promise);
 		return {
 			...unusedContextMethods,
-			moduleInfo: () => ({ kind: 'other' }),
+			bsl: { ...unusedContextMethods.bsl, moduleInfo: () => ({ kind: 'other' }) },
 			project: e.project, target, sourceVersion: snapshot.version, ...cancellation,
 			settings: { ...effective, category: 'performance', severity: 'error' },
 			read: async () => snapshot,
-			analyzeBsl: async () => analyzeBsl(snapshot, token),
 			readConfiguration: async () => assert.fail('Тест предоставляет сведения через metadata'),
 			metadata,
 		};
 	}
 
-	async function assertIssues(lines: readonly string[], expected: readonly Expected[], context: RuleContext): Promise<readonly RuleIssue[]> {
-		const result = await script.check(context);
-		assert.ok(!('status' in result), JSON.stringify(result));
-		const issues = 'issues' in result ? result.issues : result;
-		assert.equal(issues.length, expected.length, JSON.stringify({ lines, issues }));
-		for (const [index, [line, selection, name = selection]] of expected.entries()) {
+	async function assertAccesses(lines: readonly string[], expected: readonly Expected[], context: RuleContext,
+		incomplete: readonly UncheckedReason[] = []) {
+		const result = await localMemberAnalysis(context)();
+		assert.equal(result.status, 'ready');
+		assert.deepEqual([result.uri, result.sourceVersion], [context.target.uri, context.sourceVersion]);
+		assert.deepEqual(result.incomplete, incomplete);
+		const output = await script.check({ ...context, bsl: { ...context.bsl, memberAccesses: async selection => {
+			assert.deepEqual(selection, { filter: { access: ['read'] } });
+			return result;
+		} } });
+		const issues = 'issues' in output ? output.issues : output;
+		assert.ok(Array.isArray(issues));
+		const rows = result.records.filter(row => row.access === 'write' || issues.some(issue => issue.location.range === row.range));
+		assert.deepEqual(issues.map(issue => issue.location.range), rows.filter(r => r.access === 'read').map(r => r.range));
+		assert.deepEqual(rows.map(({ access, receiverText, name, range }) => ({ access, receiverText, name, range })), expected.map(([line, receiverText, selection, name = selection, access = 'read']) => {
 			const character = lines[line].lastIndexOf(selection);
-			const { fix, location, message }: RuleIssue = issues[index];
 			assert.ok(character >= 0, selection);
-			assert.equal(fix, undefined);
-			assert.deepEqual(location, { uri: context.target.uri, range: {
+			return { access, receiverText, name, range: {
 				start: { line, character }, end: { line, character: character + selection.length },
-			} });
-			assert.match(message, /ОбщегоНазначения\.ЗначениеРеквизитаОбъекта\(/u);
-			assert.ok(message.toLowerCase().includes(`"${name.toLowerCase()}"`), message);
-		}
-		return issues;
+			} };
+		}));
+		return { ...result, output };
 	}
 
 	test('Объявляет пользовательское правило BSL, ошибку производительности и стандарт №496', () => {
 		const { rule, execution } = exportedRule(script);
-		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [2, '1.2.3', '0.9.40-rev9']);
-		assert.deepEqual(rule.requires, ['analyzeBsl', 'moduleInfo', 'metadata.owner', 'metadata.resolveType', 'metadata.resolveMember', 'checkCancellation']);
+		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion], [3, '1.3.1', '0.9.40-rev19']);
+		assert.deepEqual(rule.requires, ['bsl.memberAccesses', 'checkCancellation']);
 		assert.equal(rule.defaultEnabled, true);
 		assert.deepEqual([rule.id, rule.area, rule.category, rule.sourceKinds, rule.defaultSeverity, execution],
 			['read-attributes-by-reference', 'bsl', 'performance', ['bsl'], 'error', 'worker']);
@@ -175,7 +181,8 @@ suite('Code Style: пользовательское правило read-attribut
 			},
 			resolveMember: (type, name) => { requests.push(name); return context.metadata.resolveMember(type, name); },
 		} satisfies RuleContext['metadata'];
-		const result = await script.check({ ...context, metadata });
+		const facts = await assertAccesses(lines, [[4, 'Ссылка', 'ИНН'], [8, 'Ссылка', 'Код']], { ...context, metadata });
+		const result = facts.output;
 		const ref = { object: { kind: 'Catalog', name: 'Контрагенты' }, representation: 'reference' };
 		assert.deepEqual(requests, ['owner', ref, 'инн', ref, 'код']);
 		assert.deepEqual(result, [[4, 'ИНН'], [8, 'Код']].map(([line, name]) => ({
@@ -196,26 +203,26 @@ suite('Code Style: пользовательское правило read-attribut
 		] as const) {
 			const target = { ...e.target, format, uri: vscode.Uri.file(path.join(e.dir, relative)).toString() };
 			const { moduleInfo } = createModuleInfo(e.project, target);
-			await assertIssues(lines, [[1, 'ИНН']], {
-				...context, moduleInfo,
+			await assertAccesses(lines, [[1, 'Ссылка', 'ИНН']], {
+				...context, bsl: { ...context.bsl, moduleInfo },
 				metadata: { ...context.metadata, owner: async () => assert.fail(relative) },
 			});
 		}
 	});
 
 	test('В объектном и нераспознанном модуле запрашивает владельца и сохраняет неполноту', async () => {
-		const context = contextFor(['Значение = 1;'], [], catalog);
+		const lines = ['Значение = 1;'];
+		const context = contextFor(lines, [], catalog);
 		for (const relative of ['Catalogs/Goods/Ext/ObjectModule.bsl', 'Other/Test.bsl']) {
 			const target = { ...e.target, uri: vscode.Uri.file(path.join(e.dir, relative)).toString() };
 			const { moduleInfo } = createModuleInfo(e.project, target);
-			const result = await script.check({
-				...context, moduleInfo, metadata: { ...context.metadata, owner: async () => {
+			await assertAccesses(lines, [], {
+				...context, bsl: { ...context.bsl, moduleInfo }, metadata: { ...context.metadata, owner: async () => {
 					const owner = await context.metadata.owner();
 					assert.equal(owner.status, 'ready');
 					return { ...owner, moduleKind: 'object', complete: false, incomplete: { key: 'partial', reason: 'Нет данных' } };
 				} },
-			});
-			assert.deepEqual(result, { issues: [], unchecked: [{ code: 'partial', reason: 'Нет данных' }] });
+			}, [{ code: 'partial', reason: 'Нет данных' }]);
 		}
 	});
 
@@ -230,8 +237,25 @@ suite('Code Style: пользовательское правило read-attribut
 		const lines = objects.flatMap(({ attributes }, index) => attributes.map(({ name }) =>
 			`Значение = ЭтотОбъект.Поле${index}.${name};`));
 		const expected = objects.flatMap(({ attributes }, index) => attributes.map(({ name }, offset) =>
-			[index * attributes.length + offset, name] as const));
-		await assertIssues(lines, expected, contextFor(lines, objects, owner));
+			[index * attributes.length + offset, 'ЭтотОбъект.Поле' + index, name] as const));
+		await assertAccesses(lines, expected, contextFor(lines, objects, owner));
+	});
+
+	test('#124: у записи последнего поля предшествующее обращение к ссылке остаётся чтением', async () => {
+		const lines = ['Ref = Catalogs.Контрагенты.EmptyRef();', 'Ref.Родитель.Код = 1;'];
+		const context = contextFor(lines, [catalog]);
+		const facts = await assertAccesses(lines, [
+			[1, 'Ref', 'Родитель'], [1, 'Ref.Родитель', 'Код', 'Код', 'write'],
+		], context);
+		const incomplete = [{ code: 'partial', reason: 'Нет данных' }];
+		const result = await script.check({ ...context, bsl: { ...context.bsl, memberAccesses: async () => ({ ...facts, incomplete }) } });
+		assert.deepEqual(result, { issues: [{
+			message: 'Чтение реквизита "Родитель" по ссылке. В серверном коде используйте '
+				+ 'ОбщегоНазначения.ЗначениеРеквизитаОбъекта(Ref, "Родитель").',
+			location: { uri: context.target.uri, range: {
+				start: { line: 1, character: 4 }, end: { line: 1, character: 12 },
+			} },
+		}], unchecked: [{ code: 'partial', reason: 'Нет данных' }] });
 	});
 
 	test('Разбирает цепочки, литерал и локальную переменную в скобках с учётом контекста клиента', async () => {
@@ -260,10 +284,20 @@ suite('Code Style: пользовательское правило read-attribut
 			'    Значение = Структура.Покупатель.ИНН;',
 			'КонецПроцедуры',
 		];
-		const issues = await assertIssues(lines, [
-			[3, 'иНН'], [5, 'Родитель'], [5, 'ИНН'], [11, 'Имя', 'Код'], [15, 'Code'], [17, 'ИНН'],
-		], contextFor(lines, [catalog], owner));
-		assert.ok(issues.every(issue => /серверн|на сервере/iu.test(issue.message)), JSON.stringify(issues));
+		const context = contextFor(lines, [catalog], owner);
+		const facts = await assertAccesses(lines, [
+			[3, 'ДокументОбъект.Контрагент', 'иНН'], [5, 'Ссылка', 'Родитель'], [5, 'Ссылка["Родитель"]', 'ИНН'],
+			[11, 'Ссылка', 'Имя', 'Код'], [15, 'ЭтотОбъект.Строки[0].Покупатель', 'Code'], [17, 'Структура.Покупатель', 'ИНН'],
+		], context);
+		const row = facts.records.find(r => r.range.start.line === 15 && r.name === 'Покупатель')!;
+		assert.equal(row.alternatives[0].mode, 'row');
+		const receiver = row.alternatives[0].receiverType;
+		assert.ok(receiver);
+		const resolved = await context.metadata.resolveMember(receiver, row.name);
+		assert.equal(resolved.status, 'ready');
+		assert.equal(resolved.member.present[0].member?.name, row.name);
+		assert.deepEqual(facts.records.find(r => r.range.start.line === 5 && r.name === 'Родитель')?.receiverRange,
+			{ start: { line: 5, character: 15 }, end: { line: 5, character: 21 } });
 	});
 
 	test('После слияния ветвей подтверждает реквизит у каждого возможного типа и забывает переприсвоение', async () => {
@@ -295,17 +329,70 @@ suite('Code Style: пользовательское правило read-attribut
 		];
 		const context = contextFor(lines, [catalog, other], owner);
 		const calls: string[][] = [];
-		const grouped = await assertIssues(lines, [[1, 'Код'], [8, 'Код']], { ...context, metadata: {
+		const expected = [[1, 'ЭтотОбъект.ОднаИзСсылок', 'Код'], [8, 'Ссылка', 'Код']] as const;
+		const projection = await assertAccesses(lines, expected, { ...context, metadata: {
 			...context.metadata, resolveMembers(items) {
 				calls.push(items.map(item => item.type.alternatives[0].object!.name + '.' + item.name));
 				return context.metadata.resolveMembers!(items);
 			},
 		} });
 		assert.deepEqual(calls.filter(group => group.length > 1), [['Контрагенты.код', 'Организации.код']]);
+		const consumer: RuleDefinition = require(fixturePath('codeStyle', 'partial-attribute.cjs'));
+		const partial = projection.records.filter(r => r.range.start.line === 9);
+		const check = (facts: Awaited<ReturnType<RuleContext['bsl']['memberAccesses']>>) =>
+			consumer.check({ ...context, bsl: { ...context.bsl, memberAccesses: async () => facts } });
+		const issues = await check(projection);
+		assert.ok(Array.isArray(issues));
+		assert.deepEqual(issues.map(issue => issue.location), [{ uri: context.target.uri, range: {
+			start: { line: 9, character: 22 }, end: { line: 9, character: 25 },
+		} }]);
+		assert.deepEqual(partial.map(r => [r.range.start.line, r.receiverText, r.name]), [[9, 'Ссылка', 'ИНН']]);
+		assert.deepEqual(partial[0].alternatives.map(a => [a.object?.name, a.state]), [['Контрагенты', 'present'], ['Организации', 'absent']]);
 		const legacy = contextFor(lines, [catalog, other], owner);
-		assert.deepEqual(await script.check({ ...legacy, metadata: { ...legacy.metadata, resolveMembers: undefined } }), grouped);
+		await assertAccesses(lines, expected, { ...legacy, metadata: { ...legacy.metadata, resolveMembers: () => undefined } });
 		const missing = ['Значение = ЭтотОбъект.ОднаИзСсылок.ИНН;'];
-		await assertIssues(missing, [], contextFor(missing, [catalog, other], owner));
+		await assertAccesses(missing, [], contextFor(missing, [catalog, other], owner));
+		const unknown = contextFor(lines, [catalog, other], owner);
+		const unresolved = await localMemberAnalysis({ ...unknown, metadata: { ...unknown.metadata,
+			resolveMember: async (type, name) => type.alternatives[0].object?.name === 'Организации' && name === 'инн'
+				? { status: 'skipped', reason: 'Нет сведений об организации' } : unknown.metadata.resolveMember(type, name),
+		} })({ filter: { names: ['ИНН'] } });
+		assert.equal(unresolved.status, 'ready');
+		assert.deepEqual(unresolved.records.find(r => r.range.start.line === 9)?.alternatives.map(a => a.state), ['present', 'unknown']);
+		assert.deepEqual(await check(unresolved), []);
+		assert.deepEqual(unresolved.incomplete, [{ code: 'metadata-member-unknown', reason: 'Нет сведений об организации' }]);
+	});
+
+	test('#126: подтверждённое поле сохраняет неполный тип у обоих способов разрешения', async () => {
+		const owner = { ...catalog, name: 'Владелец', attributes: [attribute('Ссылка', ['cfg:CatalogRef.Контрагенты'])] };
+		const data = { ...catalog, attributes: [attribute('Чужое', ['cfg:CatalogRef.Недоступен'])] };
+		const lines = ['Значение = ЭтотОбъект.Ссылка.Чужое;'];
+		for (const batch of [true, false]) {
+			const context = contextFor(lines, [data], owner);
+			const reads: string[] = [];
+			const result = await localMemberAnalysis({ ...context, metadata: { ...context.metadata,
+				resolveMembers(items) {
+					if (!batch) { return undefined; }
+					const answers = context.metadata.resolveMembers(items);
+					if (answers) { reads.push(...items.map(item => item.name)); }
+					return answers;
+				},
+				resolveMember(type, name) {
+					reads.push('single:' + name);
+					return context.metadata.resolveMember(type, name);
+				},
+			} })({ filter: { names: ['ЧУЖОЕ'] } });
+			assert.equal(result.status, 'ready');
+			assert.deepEqual(reads, ['single:ссылка', batch ? 'чужое' : 'single:чужое']);
+			assert.equal(result.records.length, 1);
+			const [variant] = result.records[0].alternatives;
+			assert.equal(variant.state, 'present');
+			const type = variant.resolution?.present[0].member?.type;
+			assert.ok(type && !type.complete);
+			const known = await context.metadata.resolveType(type);
+			assert.equal(known.status, 'ready');
+			assert.strictEqual(known.type, type);
+		}
 	});
 
 	test('#79: смешанный шаг ждёт тип ссылки из менеджера и целиком использует resolveMember', async () => {
@@ -321,7 +408,7 @@ suite('Code Style: пользовательское правило read-attribut
 		const context = contextFor(lines, [catalog, { ...catalog, name: 'Организации' }], owner);
 		const started = deferred<void>(), release = deferred<void>();
 		const reads: string[] = [];
-		const result = assertIssues(lines, [[5, 'Код']], { ...context, metadata: {
+		const result = assertAccesses(lines, [[5, 'Ссылка', 'Код']], { ...context, metadata: {
 			...context.metadata,
 			resolveMembers: () => assert.fail('Смешанный шаг нельзя объединять'),
 			async resolveType(description) {
@@ -351,7 +438,7 @@ suite('Code Style: пользовательское правило read-attribut
 		] };
 		for (const reject of [false, true]) {
 			const context = contextFor(lines, ['А', 'Б'].map(name => ({ ...catalog, name })), owner);
-			const run = async () => script.check({ ...context, metadata: {
+			const run = () => assertAccesses(lines, [], { ...context, metadata: {
 				...context.metadata, resolveMembers(items) {
 					if (items.length !== 2) { return undefined; }
 					const gates = items.map(() => deferred<void>());
@@ -363,9 +450,9 @@ suite('Code Style: пользовательское правило read-attribut
 						return { status: 'skipped' as const, reason };
 					});
 				},
-			} });
+			} }, [{ code: 'metadata-member-unknown', reason: 'А' }]);
 			if (reject) { await assert.rejects(run(), { message: 'Б' }); }
-			else { assert.deepEqual(await run(), { issues: [], unchecked: [{ code: 'metadata-member-unknown', reason: 'А' }] }); }
+			else { await run(); }
 		}
 	});
 
@@ -379,7 +466,11 @@ suite('Code Style: пользовательское правило read-attribut
 			'Значение = Ссылка. // комментарий',
 			'    Родитель["Код"];',
 		];
-		const issues = await assertIssues(lines, [[6, 'Родитель'], [6, 'Код']], contextFor(lines, [], catalog));
+		const context = contextFor(lines, [], catalog);
+		const facts = await assertAccesses(lines, [[6, 'Ссылка', 'Родитель'], [6, 'Ссылка. Родитель', 'Код']], context);
+		const issues = facts.output;
+		assert.ok(Array.isArray(issues));
+		assert.equal(issues.length, 2);
 		assert.equal(issues[1].message, 'Чтение реквизита "Код" по ссылке. В серверном коде используйте '
 			+ 'ОбщегоНазначения.ЗначениеРеквизитаОбъекта(Ссылка. Родитель, "Код").');
 	});
@@ -390,7 +481,7 @@ suite('Code Style: пользовательское правило read-attribut
 			'Значение = Ссылка.Код;',
 		], [catalog, { ...catalog, name: 'Организации' }]);
 		const failure = new Error('Недоступны метаданные организаций');
-		await assert.rejects(async () => script.check({
+		await assert.rejects(async () => localMemberRule(script).check({
 			...context, metadata: { ...context.metadata, resolveMember: async () => { throw failure; } },
 		}), failure);
 	});
@@ -424,7 +515,7 @@ suite('Code Style: пользовательское правило read-attribut
 			'    Значение = МодульнаяСсылка.ИНН;',
 			'КонецПроцедуры',
 		];
-		await assertIssues(lines, [], contextFor(lines, [catalog]));
+		await assertAccesses(lines, [], contextFor(lines, [catalog]));
 	});
 
 	test('Пропускает методы, табличную часть, поля объекта и структуры, комментарий и текст запроса', async () => {
@@ -449,7 +540,7 @@ suite('Code Style: пользовательское правило read-attribut
 			'        | Ссылка.Номер ИЗ Документ.Продажа КАК Ссылка";',
 			'КонецПроцедуры',
 		];
-		await assertIssues(lines, [], contextFor(lines, [catalog, owner]));
+		await assertAccesses(lines, [], contextFor(lines, [catalog, owner]));
 	});
 
 	test('ID-042-08-0001: неизвестный получатель сохраняет чтение ссылок в индексе и аргументе', async () => {
@@ -458,23 +549,38 @@ suite('Code Style: пользовательское правило read-attribut
 			'Результат = X' + '.a'.repeat(1024) + '[Ссылка.Код].b;',
 			'Результат = X.a.f(Ссылка.Code);',
 		];
-		await assertIssues(lines, [[1, 'Код'], [2, 'Code']], contextFor(lines, [catalog]));
+		await assertAccesses(lines, [[1, 'Ссылка', 'Код'], [2, 'Ссылка', 'Code']], contextFor(lines, [catalog]));
 	});
 
-	test('ID-042-07-0002: граница с индексом ноль, смежные ветви и потерянная ссылка', async () => {
+	test('ID-042-07-0002: граница с индексом ноль, смежные ветви и потерянная ссылка', () => {
 		const lines = ['Procedure Test() Export // заголовок', 'If X Then', 'Else', 'EndIf', 'EndProcedure'];
 		const context = contextFor(lines);
-		await assertIssues(lines, [], context);
-		const analysis = await context.analyzeBsl();
+		const analysis = analyzeBsl({ uri: context.target.uri, version: '1', text: lines.join('\n') }, token);
 		assert.equal(analysis.status, 'ready');
-		const model = { ...analysis.model, codeTokens: analysis.model.codeTokens.slice(1) };
-		await assert.rejects(async () => script.check({
-			...context, analyzeBsl: async () => ({ status: 'ready', model }),
-		}), /Граница блока отсутствует/);
+		const model = analysis.model;
+		assert.equal(model.bodies[0].headerStart.codeIndex, 0);
+		assert.doesNotThrow(() => memberAccessIndex(model, context.checkCancellation));
+		const missing = model.codeTokens.slice(1);
+		const foreign = [...model.codeTokens];
+		const { boundary } = model.bodies[0];
+		foreign[boundary.codeIndex] = { ...boundary };
+		for (const codeTokens of [missing, foreign]) {
+			assert.throws(() => memberAccessIndex({ ...model, codeTokens }, context.checkCancellation), /Граница блока отсутствует в токенах BSL\./u);
+		}
+	});
+
+	test('#125: анализ обращений доходит до реквизита в глубоко вложенном корректном условии', async () => {
+		const nesting = Array.from({ length: 3_000 }, () => 'If Flag Then');
+		const lines = ['Procedure M()', 'Ref = Catalogs.Контрагенты.EmptyRef();', ...nesting,
+			'Value = Ref.Code;', ...nesting.map(() => 'EndIf;'), 'EndProcedure'];
+		const result = await localMemberAnalysis(contextFor(lines, [catalog]))();
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.records.map(row => [row.receiverText, row.name, row.range.start.line]), [['Ref', 'Code', nesting.length + 2]]);
+		assert.deepEqual(result.incomplete, []);
 	});
 
 	test('Сохраняет штатный пропуск анализа и отмену проверки', async () => {
-		assert.deepEqual(await script.check({
+		assert.deepEqual(await localMemberRule(script).check({
 			...contextFor(['Текст = "Незакрытая строка']),
 			metadata: unusedContextMethods.metadata,
 		}), { status: 'skipped' });
@@ -482,14 +588,14 @@ suite('Code Style: пользовательское правило read-attribut
 		const cancellation = new vscode.CancellationTokenSource();
 		try {
 			const check = { ...context, ...ruleCancellation(cancellation.token) };
-			await assert.rejects(async () => script.check({
+			await assert.rejects(async () => localMemberRule(script).check({
 				...check, metadata: { ...check.metadata, owner: async () => {
 					cancellation.cancel();
 					return { status: 'skipped', reason: 'Отмена' };
 				} },
 			}), /отменена/iu);
 			await assert.rejects(async () => script.check({
-				...check, analyzeBsl: async () => assert.fail('Анализ после отмены не запускается'),
+				...check, bsl: { ...check.bsl, memberAccesses: async () => assert.fail('Анализ после отмены не запускается') },
 			}), /отменена/iu);
 		} finally { cancellation.dispose(); }
 	});

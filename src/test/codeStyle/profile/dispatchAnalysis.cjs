@@ -93,14 +93,23 @@ function correlate(events) {
 	return { tasks, operations, steps, requests, life };
 }
 
-function stateTimeline(operations, tasks, life, steps, { start, end, window }) {
+function stateTimeline(operations, tasks, life, steps, { start, end, window }, requests = new Map()) {
 	const changes = [];
 	function interval(name, a, b) {
 		if ((a ?? null) === null || (b ?? null) === null || b <= a || a >= end || b <= start) { return; }
 		changes.push([Math.max(start, a), name, 1], [Math.min(end, b), name, -1]);
 	}
 	const slots = new Map();
-	const total = { occupied: 0, active: 0, reserved: 0, usable: 0, ready: 0, incoming: 0, discovering: 0 };
+	const total = { occupied: 0, active: 0, reserved: 0, usable: 0, ready: 0, incoming: 0, discovering: 0, data: 0 };
+	const dataOpenMs = {}, reads = new Map();
+	for (const request of requests.values()) {
+		if (request.duplicate || request.request?.callbackDetail !== 'data' || !(request.settle >= request.request.send)) { continue; }
+		const slot = get(reads, tasks.get(request.task).worker);
+		(slot.ranges ??= []).push([request.request.send, request.settle]);
+	}
+	for (const { ranges } of reads.values()) {
+		for (const [a, b] of merge(ranges)) { interval('data', a, b); }
+	}
 	const initialWorkers = life.filter(([event]) => event === 'initial').length;
 	for (const [event, t, key] of life.sort((a, b) => a[1] - b[1])) {
 		if (event === 'registered' || event === 'initial') { slots.set(key, t); }
@@ -129,6 +138,8 @@ function stateTimeline(operations, tasks, life, steps, { start, end, window }) {
 			const free = Math.max(0, total.usable - total.reserved);
 			const key = [total.active, free, total.occupied, total.occupied >= window, total.ready > 0, total.incoming > 0].join('/');
 			states.set(key, (states.get(key) ?? 0) + at - cursor);
+			const dataKey = [total.data, total.ready > 0].join('/');
+			dataOpenMs[dataKey] = (dataOpenMs[dataKey] ?? 0) + at - cursor;
 			peakWindow = Math.max(peakWindow, total.occupied);
 			peakWorkers = Math.max(peakWorkers, total.usable);
 			if (total.discovering && total.occupied < window) {
@@ -139,7 +150,7 @@ function stateTimeline(operations, tasks, life, steps, { start, end, window }) {
 		total[name] += delta;
 		cursor = at;
 	}
-	return { states: Object.fromEntries(states), discoveryWithSpace, discoveryNoBacklogWithSpace, initialWorkers, peakWindow, peakWorkers };
+	return { states: Object.fromEntries(states), dataOpenMs, discoveryWithSpace, discoveryNoBacklogWithSpace, initialWorkers, peakWindow, peakWorkers };
 }
 
 function operationStages(add, op) {
@@ -203,7 +214,8 @@ function lateChains(operations, steps, requests, start, end) {
 				['admit', op.admit], ['prepareStart', op.prepareStart], ['preparedOnHost', op.preparedOnHost], ['ready', op.ready],
 				['assigned', op.assigned], ['execute', task.execute],
 				...(request ? [['requestSent', request.request.send], ['requestSettled', request.settle]] : []),
-				['resultCallback', task.result.callback], ['restored', task.result.restored], ['acceptStart', op.acceptStart],
+				['resultCallback', task.result.callback], ...(task.result.callbackDetail === 'store' ?
+					[['acceptStart', op.acceptStart], ['restored', task.result.restored]] : [['restored', task.result.restored], ['acceptStart', op.acceptStart]]),
 				['acceptEnd', op.acceptEnd], ['release', op.release],
 				...(finishDependency === 'bslDrain' ? [['drainAccepted', barrier.drainAccepted], ['producerDrained', barrier.producerDrained]] : [])
 			];
@@ -303,7 +315,7 @@ function dispatchAnalysis(events, phase, rawHost) {
 	const sourceResponses = [...requests.values()].filter(sourceResponse).length;
 	const sourceRoundTrips = [...requests.values()].filter(r => !r.duplicate && physical(r.request) &&
 		sourceResponse(r)).length;
-	const results = [...tasks.values()].filter(t => physical(t.result)).length;
+	const results = [...tasks.values()].filter(t => physical(t.result));
 	const metadataPayloads = payloadRoutes(events, operations);
 	const route = {
 		metadataViaHost: [...requests.values()].filter(r => r.metadata && r.request?.callbackDetail === 'host').length,
@@ -316,10 +328,10 @@ function dispatchAnalysis(events, phase, rawHost) {
 		directAssignments: events.filter(([name]) => name === 'op.directAssignment').length,
 		bslBatches: [...steps.values()].filter(step => (step.batchCallback ?? null) !== null).length,
 		admissionLimits: [...new Set([...operations.values()].filter(op => (op.admit ?? null) !== null).map(op => op.admitDetail))],
-		sourceRequests, sourceResponses, sourceRoundTrips, results,
+		sourceRequests, sourceResponses, sourceRoundTrips, results: results.length,
 		requestData: sourceRoundTrips ? [...new Set([...requests.values()].filter(sourceResponse)
 			.map(r => r.response.callbackDetail === 'data' ? 'Worker↔Data' : 'Worker↔Host'))].join(', ') : null,
-		resultData: results ? 'Worker→Host' : null,
+		resultData: results.length ? [...new Set(results.map(t => t.result.callbackDetail === 'store' ? 'Worker→Store' : 'Worker→Host'))].join(', ') : null,
 		initialDispatcher: steps.get('/step/')?.initialDispatcherDetail ?? null,
 		intermediateResponses: [...requests.values()].filter(r => r.response?.callbackDetail === 'dispatcher').length
 	};
@@ -329,7 +341,7 @@ function dispatchAnalysis(events, phase, rawHost) {
 			afterReturn: lateReleases.size,
 			unobserved: [...operations].filter(([id, op]) => (op.admit ?? null) !== null && (op.release ?? null) === null && !lateReleases.has(id)).length
 		},
-		window: stateTimeline(operations, tasks, life, steps, phase),
+		window: stateTimeline(operations, tasks, life, steps, phase, requests),
 		timer: raw.timer && { resolutionMs: raw.timer.resolutionMs, missed: raw.timer.missed, samples: raw.timer.windows.length,
 			unobservedTailMs: raw.timer.unobservedTailMs },
 		gc: raw.gc && { events: raw.gc.windows.length, started: raw.gc.started, byKind: raw.gc.byKind, uncertaintyMs: raw.gc.uncertaintyMs },

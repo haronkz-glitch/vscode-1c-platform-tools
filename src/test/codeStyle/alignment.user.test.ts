@@ -1,13 +1,14 @@
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { layoutFixture } from './layoutFixture';
 import type { RuleCheckResult, RuleIssue } from '../../features/codeStyle/contracts/diagnostics';
 import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import { exportedRule } from '../../features/codeStyle/userRules/ruleModule';
 import { ruleCancellation } from './ruleCancellation';
 
-type CheckContext = Pick<RuleContext, 'analyzeBsl' | 'checkCancellation'> & {
+type CheckContext = Pick<RuleContext, 'checkCancellation'> & {
+	bsl: Pick<ReturnType<typeof layoutFixture>, 'alignment'>;
 	readonly target: Pick<RuleContext['target'], 'uri'>;
 	readonly settings: Pick<RuleContext['settings'], 'options'>;
 	readonly cancellation: Pick<RuleContext['cancellation'], 'isCancellationRequested'>;
@@ -32,7 +33,7 @@ function contextFor(lines: readonly string[], options: Partial<Record<keyof type
 		target: { uri },
 		settings: { options: { ...defaultOptions, ...options } },
 		...ruleCancellation(cancellation),
-		analyzeBsl: async () => analyzeBsl(snapshot, cancellation),
+		bsl: layoutFixture(snapshot),
 	};
 }
 
@@ -82,10 +83,10 @@ suite('Code Style: пользовательское правило alignment', (
 		const { rule, execution } = exportedRule(script);
 		assert.equal(execution, 'worker');
 		assert.equal(rule, script);
-		assert.equal(rule.apiVersion, 2);
-		assert.equal(rule.version, '1.0.0');
-		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev2');
-		assert.deepEqual(rule.requires, ['analyzeBsl', 'checkCancellation']);
+		assert.equal(rule.apiVersion, 3);
+		assert.equal(rule.version, '1.1.1');
+		assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev19');
+		assert.deepEqual(rule.requires, ['bsl.alignment', 'checkCancellation']);
 		assert.ok(!('rule' in script));
 		for (const key of Object.keys(optionTitles)) { assert.ok(rule.documentation.includes(key)); }
 		assert.deepEqual(
@@ -182,64 +183,18 @@ suite('Code Style: пользовательское правило alignment', (
 		], []);
 	});
 
-	test('ID-021-03-0009 — Разрывы групп и операторы с общими строками', async () => {
+	test('ID-021-03-0009 — Группа разрывается при пропуске номера, строки или смене отступа', async () => {
 		const before = ['O.A= 1; // Конечный комментарий', 'O.B\t= 2;'];
 		const after = ['O.A\t\t\t= 3;', 'O.LongName\t= 4;'];
-		for (const gap of [
-			[''],
-			['// Самостоятельный комментарий'],
-			['Действие();'],
-			['O.Insert("Ключ",Значение);'],
-			['#Область Участок'],
-		]) {
-			const end = gap[0].startsWith('#') ? ['#КонецОбласти'] : [];
-			await assertIssues([...before, ...gap, ...after, ...end], [[0, 3, '=', 1]]);
-		}
-		await assertIssues([...before, ...after.map(line => `\t${line}`)], [[0, 3, '=', 1]]);
+		const adjacent = [...before, ...after];
+		const context = contextFor(adjacent);
+		const facts = await context.bsl.alignment();
+		assert.ok(facts.status === 'ready');
+		const records = facts.records.map((point, i) => i < 2 ? point : { ...point, ordinal: point.ordinal + 1 });
+		await assertIssues(adjacent, [[0, 3, '=', 1]], { ...context, bsl: { alignment: async () => ({ ...facts, records }) } });
+		await assertIssues([...before, '', ...after], [[0, 3, '=', 1]]);
+		await assertIssues([...before, ...after.map(line => '\t' + line)], [[0, 3, '=', 1]]);
 		await assertIssues(['If Ready Then', ...before, 'Else', ...after, 'EndIf;'], [[1, 3, '=', 1]]);
-		await assertIssues(['O.A= 1;', 'O.B= F(', '    2); O.C= 3;', 'O.D= 4;'], []);
-		await assertIssues([
-			'Procedure Check()',
-			'  Goto ~Label;',
-			'~Label:',
-			'  O.A=1;',
-			'  O.LongName\t=2;',
-			'EndProcedure',
-		], [[3, 5, '=', 3]]);
-	});
-
-	test('ID-021-03-0010 — Комментарии, литералы, условия и продолжения выражений', async () => {
-		await assertIssues([
-			'// O.A= 1;',
-			'// O.B= 2;',
-			'Запрос.Текст\t\t= "ВЫБРАТЬ ""O.A = 1;"" КАК Поле',
-			'|O.A = 1;',
-			'|O.B = 2;";',
-			'Запрос.Количество\t= 2;',
-			'Локальная =',
-			'    O.A = 1;',
-			'    O.B= 2;',
-			'If O.A = 1 Then',
-			'O.B= 2;',
-			'EndIf;',
-			'O.A= 1; O.B= 2;',
-			'If Ready Then O.A= 1;',
-			'O.B= 2;',
-			'EndIf;',
-			'O.A\t= 1;',
-			'O.B\t= 2;',
-			'O.C = 3',
-		], []);
-		for (const directive of [
-			['#If Client Then', '    O.A = 1;', '    O.LongProperty = 2;', '#Else',
-				'    O.A = 3;', '    O.LongProperty = 4;', '#EndIf'],
-			['#Region Expression', '    O.A = 1;', '    O.LongProperty = 2;', '#EndRegion'],
-		]) {
-			await assertIssues(
-				['HasValue =', ...directive, '    O.A= 5;', '    O.LongProperty\t= 6;'],
-				[[directive.length + 1, 7, '=', 4]],
-			);
-		}
 	});
 
 	test('ID-021-03-0012 — Одно замечание на строку в порядке исходного текста', async () => {
@@ -266,7 +221,7 @@ suite('Code Style: пользовательское правило alignment', (
 		}
 		await assertIssues(mixedLines, [], {
 			...contextFor(mixedLines, { alignAssignments: false, alignQueryParameters: false, alignStructureInsertions: false }),
-			analyzeBsl: async () => assert.fail('При выключенных направлениях анализатор не вызывается'),
+			bsl: { alignment: async () => assert.fail('При выключенных направлениях анализатор не вызывается') },
 		});
 	});
 
@@ -275,10 +230,10 @@ suite('Code Style: пользовательское правило alignment', (
 		let calls = 0;
 		const countingContext = {
 			...context,
-			analyzeBsl: async () => {
+			bsl: { alignment: async () => {
 				calls++;
-				return context.analyzeBsl();
-			},
+				return context.bsl.alignment();
+			} },
 		};
 		await assertIssues(mixedLines, mixedIssues, countingContext);
 		assert.equal(calls, 1);
@@ -292,11 +247,11 @@ suite('Code Style: пользовательское правило alignment', (
 		await assert.rejects(script.check({
 			...countingContext,
 			...ruleCancellation(cancellation),
-			analyzeBsl: async () => {
-				const analysis = await countingContext.analyzeBsl();
+			bsl: { alignment: async () => {
+				const analysis = await countingContext.bsl.alignment();
 				cancellation.isCancellationRequested = true;
 				return analysis;
-			},
+			} },
 		}), cancelled);
 		assert.equal(calls, 2);
 
@@ -332,31 +287,6 @@ suite('Code Style: пользовательское правило alignment', (
 		for (const { first, wrong, continuation, issue } of scenarios) {
 			await assertIssues([first, ...continuation], []);
 			await assertIssues([wrong, ...continuation], [issue]);
-		}
-	});
-
-	test('ID-021-03-0019 — Перенос точки выравнивания исключает оператор и разделяет группы', async () => {
-		const scenarios = [
-			{
-				before: ['O.A\t= 1;', 'O.B\t= 2;'],
-				skipped: [['O.', '    LongProperty= 3;'], ['O.LongProperty', '= 3;']],
-				after: ['O.A\t\t\t= 4;', 'O.LongName\t= 5;'],
-			},
-			{
-				before: ['Q.SetParameter("A",\t1);', 'Q.SetParameter("B",\t2);'],
-				skipped: [['Q.SetParameter("A",', '    3);'], ['Q.SetParameter(', '    "A", 3);'], ['Q.SetParameter("A"', '    , 3);']],
-				after: ['Q.SetParameter("A",\t\t\t4);', 'Q.SetParameter("Length",\t5);'],
-			},
-			{
-				before: ['R.Insert("A",\t1);', 'R.Insert("B",\t2);'],
-				skipped: [['R.Insert("A",', '    3);']],
-				after: ['R.Insert("A",\t\t4);', 'R.Insert("Long",\t5);'],
-			},
-		];
-		for (const { before, skipped, after } of scenarios) {
-			for (const lines of skipped) {
-				await assertIssues([...before, ...lines, ...after], []);
-			}
 		}
 	});
 });

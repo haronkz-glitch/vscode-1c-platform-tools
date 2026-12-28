@@ -2,11 +2,11 @@
 const assert = require('node:assert/strict');
 
 module.exports = {
-	apiVersion: 2, id: 'test-properties', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev9',
+	apiVersion: 3, id: 'test-properties', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev19',
 	title: 'Свойства', description: 'Выборка описаний', documentation: 'Тест', changes: 'Тест',
 	area: 'metadata', category: 'reliability', defaultEnabled: true, defaultSeverity: 'warning',
-	sourceKinds: ['bsl'], requires: ['metadata.properties', 'metadata.members', 'analyzeQuerySemantics'],
-	async check({ metadata, analyzeQuerySemantics, settings }) {
+	sourceKinds: ['bsl'], requires: ['metadata.properties', 'metadata.members', 'sdbl.packages'],
+	async check({ metadata, sdbl, settings }) {
 		const read = (ref, ...select) => metadata.properties(ref, { select });
 		const subsystem = 'Subsystem.Demo';
 		const catalog = 'Catalog.Goods';
@@ -38,11 +38,11 @@ module.exports = {
 		};
 		const checkNumber = async () => {
 			const expected = settings.options.numeric ? 'xs:decimal' : 'xs:string';
-			const names = await analyzeQuerySemantics({ facts: ['nameProblems'] });
-			assert.deepEqual(names.packages[0].nameProblems, []);
+			const names = await sdbl.packages({ include: { semantics: { facts: ['nameProblems'] } } });
+			assert.deepEqual(names.packages[0].semantics.nameProblems, []);
 			if (settings.options.namesOnly) { return; }
-			const result = await analyzeQuerySemantics({ facts: ['selects'] });
-			const type = result.packages[0].selects[0].columns.details[0].valueType;
+			const result = await sdbl.packages({ include: { semantics: { facts: ['selects'] } } });
+			const type = result.packages[0].semantics.selects[0].columns.details[0].valueType;
 			assert.equal(type.alternatives[0]?.name, expected, JSON.stringify(type));
 			const selected = await metadata.members('Document.Sale', { select: 'types', names: ['Number'] });
 			const member = selected.fields[0].alternatives[0].member;

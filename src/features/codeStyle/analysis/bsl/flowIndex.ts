@@ -1,40 +1,66 @@
-import type { BslModel, BslBody, BslToken } from './types';
-import { flowBindings } from './assignmentFacts';
-import type { buildStatementLayout, FlowStatement } from './statementLayout';
+import type { BslModel, BslCodeBody, BslToken } from './types';
+import { buildVariableScopes, isNameToken as identifier, type GetVariableScopes } from './assignmentScopes';
+import { appendGroup, mergeGroups } from './orderedGroups';
+import { createCache, createWeakCache } from '../../cache/cache';
+import type { PatternSearch } from './patternCandidates';
+import { methodKey, type buildStatementLayout, type FlowStatement } from './statementLayout';
 import type { BslControlFlowFact, BslFlowSelection } from '../../contracts/bslFlow';
+import { tokenStructure } from './tokenStructure';
 
-export const identifier = (t?:BslToken) => t?.kind === 'word' && !t.keyword && /^[\p{L}_]/u.test(t.text);
-export const methodKey = (b:BslBody) => 'method:'+b.headerStart.range.start.line+':'+b.headerStart.range.start.character;
+export { identifier, methodKey };
 export const self = (t:BslToken) => /^(?:этотобъект|thisobject)$/iu.test(t.text);
 type Control = BslControlFlowFact['kind'];
-export type Method = Extract<BslBody,{name:BslToken}>;
+export type Method = Extract<BslCodeBody,{name:BslToken}>;
 export type Selection<S extends BslFlowSelection['section']> = Extract<BslFlowSelection,{section:S}>;
 type Entry = FlowStatement | {construct:number; ordinal:number};
+
+function tokenBodies(model: BslModel, check: () => void) {
+	const { bodies, codeTokens } = model;
+	const owners = new Int32Array(codeTokens.length);
+	const stack: number[] = [];
+	let from = 0;
+	function fill(end: number) {
+		owners.fill(stack.at(-1) ?? -1, from, end);
+		from = end;
+	}
+	function closeThrough(end: number) {
+		while (stack.length && bodies[stack.at(-1)!].boundary.codeIndex <= end) {
+			check();
+			fill(bodies[stack.at(-1)!].boundary.codeIndex);
+			stack.pop();
+		}
+	}
+	for (const [id, body] of bodies.entries()) {
+		check();
+		const start = body.headerStart.codeIndex;
+		closeThrough(start);
+		fill(start);
+		stack.push(id);
+	}
+	closeThrough(codeTokens.length);
+	fill(codeTokens.length);
+	return owners;
+}
+
 /** One lazy set of lexical scopes and one body/statement topology per target. */
-export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatementLayout>, check:()=>void) {
-	const ts = model.codeTokens, bodies = model.bodies, pos = layout.tokenIndex;
+export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatementLayout>, check:()=>void, getScopes?:GetVariableScopes) {
+	const ts = model.codeTokens, bodies = model.bodies;
 	const owners:Method[] = [], counts = new Map<string,number>();
-	const byBody = new Map<number,Entry[]>(), branches = new Map<number,BslBody[]>(), totals = new Map<number,number>();
+	const byBody = new Map<number,Entry[]>(), branches = new Map<number,BslCodeBody[]>(), totals = new Map<number,number>();
 	const assigned=new Map<string,Set<string>>();
 	function remember(m:Method|undefined,t:BslToken|undefined) { if (!m || !t || !identifier(t)) { return; }
 		const key=methodKey(m), list=assigned.get(key)??new Set<string>(); list.add(t.text.toLowerCase()); assigned.set(key,list); }
-	const tokenAt = new Map<string,number>(), startStatement = new Map<number,FlowStatement>();
-	const inLoop:boolean[] = [], inTry:boolean[] = [], bodyByToken = new Int32Array(ts.length).fill(-1);
-	const closing = new Map<number,number>(), delimiters:number[] = [];
+	const startStatement = new Map<number,FlowStatement>();
+	const inLoop:boolean[] = [], inTry:boolean[] = [];
 	const add = (id:number,e:Entry) => { const a=byBody.get(id)??[]; a.push(e); byBody.set(id,a); };
-	for (let i=0;i<ts.length;i++) {
-		check(); const t=ts[i]; tokenAt.set(t.range.start.line+':'+t.range.start.character,i);
-		if (t.text==='(' || t.text==='[') { delimiters.push(i); }
-		else if (t.text===')' || t.text===']') { const open=delimiters.pop(); if (open!==undefined) { closing.set(open,i); } }
-	}
 	for (const [i,b] of bodies.entries()) {
-		check(); const parent = b.parentIndex;
+		check(); const parent = b.parentIndex, start = b.headerStart.codeIndex;
 		if (b.kind==='procedure' || b.kind==='function') {
 			const n=b.name.text.toLowerCase(); counts.set(n,(counts.get(n)??0)+1);
 			owners[i]=b;
 		} else if (parent!==null) {
 			owners[i]=owners[parent];
-			if (b.kind==='for') { const start=pos.get(b.headerStart)!;
+			if (b.kind==='for') {
 				remember(owners[i],ts[start+(/^(?:each|каждого)$/iu.test(ts[start+1]?.text??'')?2:1)]); }
 			const list=branches.get(b.constructIndex)??[];
 			if (!list.length) { add(parent,{construct:b.constructIndex,ordinal:layout.starts.get(b.constructIndex)??-1}); }
@@ -42,13 +68,6 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 		}
 		inLoop[i]=b.kind==='for'||b.kind==='while'||(parent!==null && inLoop[parent]);
 		inTry[i]=b.kind==='try'||(parent!==null && inTry[parent]);
-	}
-	const openAt = new Map(bodies.map((b,i)=>[pos.get(b.headerStart)!,i]));
-	const stack:number[]=[];
-	for (let i=0;i<ts.length;i++) {
-		check(); while (stack.length && bodies[stack.at(-1)!].boundary===ts[i]) { stack.pop(); }
-		const id=openAt.get(i); if (id!==undefined) { stack.push(id); }
-		bodyByToken[i]=stack.at(-1)??-1;
 	}
 	for (const st of layout.statements) { check(); startStatement.set(st.from,st); add(st.bodyId,st);
 		if (ts[st.from+1]?.text==='=') { remember(owners[st.bodyId],ts[st.from]); }
@@ -58,9 +77,17 @@ export function flowIndex(model:BslModel, layout:ReturnType<typeof buildStatemen
 		check(); const parent = bodies[bs[0].parentIndex!].constructIndex;
 		totals.set(parent,(totals.get(parent)??0)+1+(totals.get(id)??0));
 	}
-	const { binding, plainMethod } = flowBindings(model,check);
+	let scopes: ReturnType<GetVariableScopes> | undefined;
+	const variables = () => scopes ??= (getScopes ? getScopes(model) : buildVariableScopes(model, check));
+	const binding = (key: string | undefined, token: Pick<BslToken, 'text'>) => variables().binding(key, token);
+	const plainMethod = (key: string) => variables().plainMethod(key);
 	const usable = (m:Method|undefined, serverGuard=false) => !!m && layout.valid.has(methodKey(m)) && !(serverGuard?layout.jumps:layout.unsafe).has(methodKey(m)) && counts.get(m.name.text.toLowerCase())===1;
-	return {model,ts,bodies,layout,pos,owners,assigned,byBody,branches,totals,startStatement,tokenAt,closing,bodyByToken,inLoop,inTry,binding,plainMethod,usable};
+	const patterns: PatternSearch = { check };
+	let bodyByToken: Int32Array | undefined, closing: ReadonlyMap<number, number> | undefined;
+	return {model,ts,bodies,layout,owners,assigned,byBody,branches,totals,startStatement,
+		get closing() { return closing ??= tokenStructure(model, check).closing; },
+		get bodyByToken() { return bodyByToken ??= tokenBodies(model, check); },
+		inLoop,inTry,binding,plainMethod,usable,patterns};
 }
 export type FlowIndex = ReturnType<typeof flowIndex>;
 
@@ -77,27 +104,55 @@ function simpleReturn(ix:FlowIndex,st:FlowStatement,prior:ReadonlySet<string>,im
 	}
 	return {kind:'sole-value-return',range:{start:t.range.start,end:tokens.at(-1)!.range.end},valueKind};
 }
-export function controlFlow(ix:FlowIndex, s:Selection<'controlFlow'>, implicitLocal:boolean, check:()=>void): BslControlFlowFact[] {
-	const result:BslControlFlowFact[]=[];
-	for (const [bodyId,items] of ix.byBody) {
-		check(); const method=ix.owners[bodyId]; if (!ix.usable(method)) { continue; }
-		const topLevel=ix.bodies[bodyId]===method; if (s.topLevel && !topLevel) { continue; }
-		const prior=new Set<string>();
-		for (let i=0;i<items.length;i++) {
-			check(); const e=items[i];
-			if ('from' in e) {
-				if (identifier(ix.ts[e.from]) && ix.ts[e.from+1]?.text==='=') { prior.add(ix.ts[e.from].text.toLowerCase()); }
-				continue;
-			}
-			const bs=ix.branches.get(e.construct)!, first=bs[0], kind=first.kind as Control;
-			if (!s.kinds.includes(kind)) { continue; }
-			const next=items[i+1];
-			const tail:BslControlFlowFact['tail'] = !topLevel ? {kind:'unknown'} : !next ? {kind:'method-end'} :
-				i+2===items.length && 'from' in next ? simpleReturn(ix,next,prior,implicitLocal) : {kind:'other'};
-			result.push({methodKey:methodKey(method),methodName:method.name.text,methodKind:method.kind,kind,topLevel,
-				keywordRange:first.headerStart.range,branches:bs.map(b=>b.kind==='if'?'then':b.kind==='for'||b.kind==='while'?'body':b.kind as 'elsif'|'else'|'except'|'try'),
-				bodyOperatorCount:ix.totals.get(e.construct)??0,tail});
+function controlIndex(ix: FlowIndex) {
+	const groups = new Map<Control, number[]>(), top = new Map<Control, number[]>();
+	for (const [id, branches] of ix.branches) {
+		ix.patterns.check();
+		const method = ix.owners[id];
+		if (!ix.usable(method)) { continue; }
+		const first = branches[0], kind = first.kind as Control;
+		appendGroup(groups, kind, id);
+		if (ix.bodies[first.parentIndex!] === method) { appendGroup(top, kind, id); }
+	}
+	return { groups, top, records: createCache<number, BslControlFlowFact>() };
+}
+
+const controls = createWeakCache(controlIndex);
+
+function controlTail(ix: FlowIndex, bodyId: number, ordinal: number, implicitLocal: boolean,
+	check: () => void): BslControlFlowFact['tail'] {
+	const items = ix.byBody.get(bodyId)!;
+	const next = items[ordinal + 1];
+	if (!next) { return { kind: 'method-end' }; }
+	if (ordinal + 2 !== items.length || !('from' in next)) { return { kind: 'other' }; }
+	const prior = new Set<string>();
+	for (let i = 0; i < ordinal; i++) {
+		check();
+		const e = items[i];
+		if ('from' in e && identifier(ix.ts[e.from]) && ix.ts[e.from + 1]?.text === '=') {
+			prior.add(ix.ts[e.from].text.toLowerCase());
 		}
 	}
-	return result;
+	return simpleReturn(ix, next, prior, implicitLocal);
+}
+
+export function controlFlow(ix: FlowIndex, s: Selection<'controlFlow'>, implicitLocal: boolean, check: () => void): BslControlFlowFact[] {
+	const index = controls.getOrCompute(ix);
+	const groups = s.filter?.topLevel ? index.top : index.groups;
+	const ids = mergeGroups(groups, s.filter?.kinds ?? [...groups.keys()], (a, b) => a - b, check);
+	return ids.map(id => {
+		check();
+		return index.records.getOrCompute(id, () => {
+			const bs = ix.branches.get(id)!, first = bs[0], parent = first.parentIndex!;
+			const method = ix.owners[id], topLevel = ix.bodies[parent] === method;
+			return {
+				methodKey: methodKey(method), methodName: method.name.text, methodKind: method.kind,
+				kind: first.kind as Control, topLevel, keywordRange: first.headerStart.range,
+				branches: bs.map(b => b.kind === 'if' ? 'then' : b.kind === 'for' || b.kind === 'while' ? 'body' :
+					b.kind as 'elsif' | 'else' | 'except' | 'try'),
+				bodyOperatorCount: ix.totals.get(id) ?? 0,
+				tail: topLevel ? controlTail(ix, parent, ix.layout.starts.get(id)!, implicitLocal, check) : { kind: 'unknown' },
+			};
+		});
+	});
 }

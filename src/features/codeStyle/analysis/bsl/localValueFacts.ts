@@ -3,12 +3,12 @@ import type { RangeDto } from '../../contracts/diagnostics';
 import type { QueryAnalysisResult } from '../sdbl/syntax/types';
 import { identifier, methodKey, type FlowIndex, type Method } from './flowIndex';
 import type { FlowStatement } from './statementLayout';
-import type { BslBody } from './types';
+import type { BslCodeBody } from './types';
 
 export const lower = (name: string) => name.toLowerCase();
 export const isName = (name: string) => /^[_\p{L}][\p{L}\p{M}\p{N}_]*$/u.test(name);
 const localKey = (method: string, name: string) => method + ':' + name;
-export const bodyIdFor = (ix: FlowIndex, body: BslBody) => ix.bodyByToken[ix.pos.get(body.headerStart)!];
+export const bodyIdFor = (ix: FlowIndex, body: BslCodeBody) => ix.bodyByToken[body.headerStart.codeIndex];
 export function localExceptionBody(ix: FlowIndex, body: number, check: () => void): boolean {
 	if (ix.inTry[body]) { return true; }
 	// Except is a sibling branch of Try, not a descendant in the BSL body model.
@@ -145,9 +145,9 @@ export function localSyntax(ix: FlowIndex, check: () => void) {
 		if (lhs) { return { kind: 'assign', st, target: lhs.target, value }; }
 		if (value.kind === 'call' && value.receiver.at === st.from) { return { kind: 'call', st, expression: value }; }
 	}
-	function foreach(body: BslBody) {
-		const at = ix.pos.get(body.headerStart)!;
-		if (body.kind !== 'for' || ix.pos.get(body.headerEnd) !== at + 5 || !/^(?:каждого|each)$/u.test(word(at + 1)) || !/^(?:из|in)$/u.test(word(at + 3))) { return; }
+	function foreach(body: BslCodeBody) {
+		const at = body.headerStart.codeIndex;
+		if (body.kind !== 'for' || body.headerEnd.codeIndex !== at + 5 || !/^(?:каждого|each)$/u.test(word(at + 1)) || !/^(?:из|in)$/u.test(word(at + 3))) { return; }
 		const iterator = path(at + 2, at + 3), collection = path(at + 4, at + 5);
 		return iterator && collection && { iterator, collection };
 	}
@@ -201,16 +201,16 @@ function querySchemas(result: QueryAnalysisResult, check: () => void) {
 
 /** One lazy target index; a queried method is walked once, in existing immediate-body order. */
 export function createLocalValueFacts(ix: FlowIndex, implicitLocal: boolean, check: () => void) {
-	const { ts, pos, byBody, branches } = ix, syntax = localSyntax(ix, check);
+	const { ts, byBody, branches } = ix, syntax = localSyntax(ix, check);
 	const methods = new Map<string, ReturnType<typeof buildMethod>>();
 	let queryAliases: Promise<ReturnType<typeof querySchemas>> | undefined;
 
 	function buildMethod(method: Method) {
 		const key = methodKey(method), positions = new Map<string, number[]>(), paths = new Map<number, Observation>();
 		const countReads = new Set<number>();
-		const header = pos.get(method.headerStart)!;
+		const header = method.headerStart.codeIndex;
 		let unsafe = !ix.plainMethod(key) || ts[header - 1]?.keyword === 'async';
-		for (let i = pos.get(method.headerEnd)! + 1; i < pos.get(method.boundary)!; i++) {
+		for (let i = method.headerEnd.codeIndex + 1; i < method.boundary.codeIndex; i++) {
 			check(); const token = ts[i];
 			if (token.kind === 'preprocessor' || token.kind === 'annotation') { unsafe = true; }
 			if (!identifier(token) || ['.', '~'].includes(ts[i - 1]?.text ?? '') || /^(?:new|новый)$/u.test(syntax.word(i - 1))) { continue; }
@@ -491,7 +491,7 @@ export function createLocalValueFacts(ix: FlowIndex, implicitLocal: boolean, che
 					}
 					walk(bodyIdFor(ix,first), next);
 				} else if (first.kind === 'if' && bs.length <= 2 && !bs.some(b => b.kind === 'elsif')) {
-					const expr = syntax.expression(pos.get(first.headerStart)! + 1, pos.get(first.headerEnd)!);
+					const expr = syntax.expression(first.headerStart.codeIndex + 1, first.headerEnd.codeIndex);
 					if (expr) { observeExpression(expr, s); }
 					const inherit = expr && conditionPure(expr, s);
 					for (const b of bs) { walk(bodyIdFor(ix,b), state(inherit ? s : undefined)); }

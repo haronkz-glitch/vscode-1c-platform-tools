@@ -4,10 +4,10 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'right-related-role-consistency',
-	version: '1.1.2',
-	minPlatformToolsVersion: '0.9.40-rev9',
+	version: '1.2.0',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	requires: ['metadata.list', 'metadata.roleRights', 'checkCancellation'],
 	title: 'Согласованность прав связанных ролей',
 	description: 'Проверяет, что старшая роль включает все права ближайшей младшей роли на объекты верхнего уровня.',
@@ -34,11 +34,13 @@ const documentation = `Правило сравнивает роли одного
 
 Учитываются явные права и права по умолчанию, в том числе с ограничением доступа к данным.
 Правило не сравнивает условия ограничений и права отдельных полей. Замечание указывает
-на файл прав старшей роли. Проверьте назначение обеих ролей перед изменением прав.`;
+на файл прав старшей роли. Проверьте назначение обеих ролей перед изменением прав.
+
+Требуется сборка 1С Platform Tools с API 3. Для перехода с API 2 повторно загрузите скрипт с тем же ID.`;
 //#endregion
 
 //#region Изменения
-const changes = 'Версия 1.1.2. Право старшей роли проверяется точечно для сравниваемого объекта, если платформа поддерживает такое чтение.';
+const changes = '1.2.0 — переход на API 3.';
 //#endregion
 
 //#region Сопоставление ролей

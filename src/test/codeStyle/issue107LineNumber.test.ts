@@ -22,7 +22,7 @@ const rows = ['Principal', 'Interest', 'Repayment'];
 function metadataApi(e: Environment, provider: SourceProvider) {
 	const host = new TargetSources(e.project, e.target, provider, () => 0, createConfigurationCache());
 	const target = new TargetMetadata(e.target, async (id, req) => structuredClone(await host.request(req, token, token, id)));
-	return target.forRule('line-number', new Set(), new Set(), () => {}, p => p, true);
+	return target.forRule('line-number', new Set(), new Set(), () => {}, p => p);
 }
 function paths(e: Environment, provider: SourceProvider, code: string) {
 	let moduleReads = 0;

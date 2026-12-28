@@ -57,7 +57,6 @@ function context(
 			format: 'designer', uri, sourceRoot: '/', objectType: 'CommonModule', name: 'ИмяИзДерева', ...target,
 		},
 		settings: effective, ...ruleCancellation(token), sourceVersion: '1',
-		analyzeBsl: async () => assert.fail('Запрошен анализ BSL для метаданных'),
 		read: async () => ({ kind: 'metadata', uri, version: '1', dto: { kind: 'commonModule', internalName: name, commonModule: module } }),
 		readConfiguration: async () => configuration,
 	};

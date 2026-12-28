@@ -18,8 +18,8 @@ export async function verifyComplexBlockCommentsImport(folder: vscode.Uri) {
 	const file = vscode.Uri.joinPath(folder, 'complex-comments-' + randomUUID() + '.bsl');
 	await withWorkspaceImport({root: folder.fsPath}, async ({root, current, loader, store, importScripts, start, scan}) => {
 		// Simulate the missing capability, not a changed minVersion or fake JS.
-		assert.deepEqual(require(userScript(id).fsPath).requires, ['analyzeBslLayout', 'checkCancellation']);
-		await verifyMissingCapability('analyzeBslLayout', [id]);
+		assert.deepEqual(require(userScript(id).fsPath).requires, ['bsl.blocks', 'sdbl.packages', 'checkCancellation']);
+		await verifyMissingCapability('bsl.blocks', [id]);
 		await importScripts([id]);
 		const installed = current.listRules().find(rule => rule.id === id)!;
 		assert.equal(installed.defaultSeverity, 'warning');

@@ -7,7 +7,9 @@ export type { QueryTableField, QueryTableParameter, QueryTableSchema } from './q
 
 export const QUERY_SEMANTIC_FACTS = ['nameProblems', 'conditions', 'memberAccesses', 'expressionBindings', 'selects'] as const;
 export type QuerySemanticFact = typeof QUERY_SEMANTIC_FACTS[number];
-export type QuerySemanticOptions = { readonly facts: readonly QuerySemanticFact[] } | { readonly metadata: true };
+export type QuerySemanticOptions =
+	| { readonly facts: readonly QuerySemanticFact[]; readonly metadata?: never }
+	| { readonly metadata: true; readonly facts?: never };
 
 export type QueryFactsAnalysisResult<F extends QuerySemanticFact> =
 	| { readonly status: 'ready'; readonly model: QueryModel; readonly metadataMode?: 'query-tables';
@@ -28,8 +30,11 @@ export type QueryMetadataAnalysisResult =
 			readonly selects: readonly QuerySelectFact[] })[] }
 	| Extract<QueryAnalysisResult, { status: 'skipped' }>;
 
-export interface QuerySemanticPackage {
+export interface QuerySemanticPackage extends QueryPackageFacts {
 	readonly package: QueryPackage;
+}
+
+export interface QueryPackageFacts {
 	readonly scopes: readonly QueryScope[];
 	readonly tempTables: readonly QueryTempTableState[];
 	readonly nameProblems?: readonly QueryNameProblem[];

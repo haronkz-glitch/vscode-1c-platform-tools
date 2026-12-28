@@ -3,11 +3,11 @@
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'query-intermediate-names',
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev8',
-	requires: ['analyzeQueries', 'checkCancellation'],
+	version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['sdbl.packages', 'checkCancellation'],
 	execution: 'worker',
 	title: 'Наименование временных таблиц и вложенных запросов',
 	description: 'Проверяет согласованное соглашение проекта ВТ_/ВЗ_ в именах объявлений промежуточных выборок.',
@@ -29,8 +29,10 @@ const documentation = `Соглашение проекта (не требова�
 начинаются точным кириллическим префиксом ВТ_, а псевдонимы вложенных SELECT-источников — ВЗ_.
 После префикса нужна прописная буква, затем буквы или цифры без подчёркиваний. Аббревиатуры допустимы.
 Проверяются объявления, не ссылки, поля, ДОБАВИТЬ/УНИЧТОЖИТЬ или безымянные подзапросы.
-Две галочки независимы; автоматического переименования нет.`;
-const changes = 'Версия 1.0.0. Добавлено наименование ВТ и именованных вложенных запросов.';
+Проверка использует синтаксис статических запросов без чтения метаданных.
+Настройки независимы. Если обе выключены, правило пропускает анализ модуля.
+Автоматического переименования нет.`;
+const changes = '1.1.1 — правило использует sdbl.packages API 3.';
 
 /** @typedef {import('../docs/code-style-authoring/code-style').QueryIdentifier} Identifier */
 /** @typedef {import('../docs/code-style-authoring/code-style').RuleIssue} Issue */
@@ -44,18 +46,15 @@ async function check(context) {
 	cancel();
 	const { checkTempTables, checkSubqueryAliases } = context.settings.options;
 	if (!checkTempTables && !checkSubqueryAliases) { return []; }
-	const result = await context.analyzeQueries();
+	const result = await context.sdbl.packages({ include: { summary: true } });
 	cancel();
-	if (result.status === 'skipped') { return { status: 'skipped' }; }
-	const { model } = result;
-	if (!model.packages.length && model.skippedPackages.length) { return { status: 'skipped' }; }
-	/** @type {unknown[]} */
-	const pending = [model.packages];
-	const visited = new WeakSet();
+	if (result.status === 'skipped' || !result.packages.length && result.skippedPackages.length) { return { status: 'skipped' }; }
+	const { uri } = result;
 	/** @type {Map<string, Issue>} */
 	const issues = new Map();
 	/** @param {Identifier} name @param {'ВТ_'|'ВЗ_'} prefix @param {string} label */
 	function inspect(name, prefix, label) {
+		cancel();
 		const hasPrefix = name.text.startsWith(prefix);
 		if (hasPrefix && /^\p{Lu}[\p{L}\p{Nd}]*$/u.test(name.text.slice(prefix.length))) { return; }
 		const { start, end } = name.range;
@@ -64,26 +63,16 @@ async function check(context) {
 			: `требуется префикс ${prefix}, затем непустое имя с прописной буквы без дополнительных подчёркиваний`;
 		issues.set(`${start.line}:${start.character}:${end.line}:${end.character}`, {
 			message: `${label} “${name.text}”: ${advice} (соглашение проекта).`,
-			location: { uri: model.uri, range: name.range },
+			location: { uri, range: name.range },
 		});
 	}
-	while (pending.length) {
+	for (const { summary: { tempTableNames, subqueryAliases } } of result.packages) {
 		cancel();
-		const value = pending.pop();
-		if (!value || typeof value !== 'object' || visited.has(value)) { continue; }
-		visited.add(value);
-		const record = /** @type {Readonly<Record<string, unknown>>} */ (value);
-		if (checkTempTables && record.kind === 'select') {
-			const { target } = /** @type {import('../docs/code-style-authoring/code-style').QuerySelect} */ (value);
-			if (target?.kind === 'into') { inspect(target.name, 'ВТ_', 'Имя временной таблицы'); }
+		if (checkTempTables) {
+			for (const name of tempTableNames) { inspect(name, 'ВТ_', 'Имя временной таблицы'); }
 		}
-		if (checkSubqueryAliases && record.kind === 'subquery') {
-			const { alias } = /** @type {Extract<import('../docs/code-style-authoring/code-style').QuerySource, {kind: 'subquery'}>} */ (value);
-			if (alias) { inspect(alias, 'ВЗ_', 'Псевдоним вложенного запроса'); }
-		}
-		for (const [key, child] of Object.entries(record)) {
-			cancel();
-			if (key !== 'range' && key !== 'operatorRange' && child && typeof child === 'object') { pending.push(child); }
+		if (checkSubqueryAliases) {
+			for (const alias of subqueryAliases) { inspect(alias, 'ВЗ_', 'Псевдоним вложенного запроса'); }
 		}
 	}
 	return [...issues.values()].sort((a, b) => {

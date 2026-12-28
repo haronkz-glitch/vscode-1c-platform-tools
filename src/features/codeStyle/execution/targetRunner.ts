@@ -4,19 +4,29 @@ import { prospectiveCallScope } from '../analysis/bsl/prospectiveCallScope';
 import { createProviderMethodCache } from '../analysis/bsl/providerMethodCache';
 import type { ProviderIdentity } from '../analysis/bsl/callRouting';
 import type { BslCallRouteServices } from '../ruleApi/targetBslCalls';
-import type { BslFlowResult } from '../contracts/bslFlow';
-import { normalizeBslFlowSelection } from '../ruleApi/bslFlowSelection';
-import { emptyFlow, projectFlow } from '../ruleApi/targetBslFlow';
+import { memberAccessIndex } from '../analysis/bsl/memberAccesses';
+import type { BslFlowResult, BslFlowSelection, BslMemberAccessesResult } from '../contracts/bslFlow';
+import { normalizeBslFlowSelection, normalizeBslMemberAccessesSelection } from '../ruleApi/bslFlowSelection';
+import { computeMemberAccesses, emptyFlow, projectFlow, projectMemberAccesses } from '../ruleApi/targetBslFlow';
 import { flowIndex } from '../analysis/bsl/flowIndex';
 import { createLocalValueFacts } from '../analysis/bsl/localValueFacts';
-import { emptyBslCallsSelection, normalizeBslCallsSelection } from '../ruleApi/bslCallsSelection';
-import { projectBslCalls } from '../ruleApi/targetBslCalls';
-import type { BslLayoutBlocksResult, BslLayoutQueriesResult, BslLayoutResult, BslLayoutSelection } from '../contracts/bslLayout';
-import { normalizeBslLayoutSelection, targetBslLayout } from '../ruleApi/targetBslLayout';
-import { normalizeBslNamesSelection, normalizeWords, requiresWorker, emptyNames, targetNamingAnalysis, targetWords } from '../ruleApi/targetNamingAnalysis';
+import { emptyBslCallsSelection, normalizeBslCallsSelection, normalizeBslCallSitesSelection } from '../ruleApi/bslCallsSelection';
+import { callSyntax } from '../analysis/bsl/callSyntax';
+import type {
+	BslCallsResult, BslCallsSelection, BslCallSitesResult, BslDirectCallsSelection,
+	BslFlowCallsResult, BslFlowCallsSelection, BslLocalCallsSelection,
+} from '../contracts/bslCalls';
+import { flowCalls } from '../ruleApi/flowCalls';
+import { projectBslCalls, projectCallSyntax } from '../ruleApi/targetBslCalls';
+import { targetBslLayout } from '../ruleApi/targetBslLayout';
+import { normalizeBslBodiesSelection, normalizeBslTokensSelection, normalizeBslVariablesSelection } from '../ruleApi/bslLayoutSelection';
+import { noExtraArgs } from '../ruleApi/bslSelection';
+import { normalizeWords, requiresWorker, targetNamingAnalysis, targetWords } from '../ruleApi/targetNamingAnalysis';
+import { createBranchTracker } from '../analysis/bsl/branchTracker';
 import { callFacts, commonMethodSnapshot, createCallScopeIndex } from '../analysis/bsl/callFacts';
 import { createCommonLookup, planCalls } from '../analysis/forms/callArguments';
 import { assignmentFacts } from '../analysis/bsl/assignmentFacts';
+import { buildVariableScopes, type GetVariableScopes } from '../analysis/bsl/assignmentScopes';
 import { planAssignments } from '../analysis/forms/assignmentSelection';
 import type { FormPartsReply, FormPartSelection } from '../contracts/form';
 import { normalizeFormSelection, selectionNeedsRead } from '../analysis/forms/selection';
@@ -25,22 +35,22 @@ import { analyzeFormParts } from '../analysis/forms/analyzeForm';
 import { formModuleFacts, type FormModuleFacts } from '../analysis/forms/moduleFacts';
 import type * as vscode from 'vscode';
 import { analyzeBsl } from '../analysis/bsl/analyzeBsl';
-import { createBranchTracker } from '../analysis/bsl/branchTracker';
 import { createModuleInfo } from '../analysis/bsl/moduleInfo';
-import type { BslAnalysisResult } from '../analysis/bsl/types';
+import type { BslAnalysisResult, BslModel } from '../analysis/bsl/types';
 import { analyzeQueries } from '../analysis/sdbl/analyzeQueries';
+import { targetQueryResults } from '../ruleApi/queryResults';
+import { normalizeQueryPackagesSelection } from '../ruleApi/querySelection';
 import { targetQuerySemantics } from '../ruleApi/targetQuerySemantics';
-import { unwrapGroups } from '../analysis/sdbl/syntax/queryExpressions';
-import type { QueryFactsAnalysisResult, QueryMetadataAnalysisResult, QuerySemanticAnalysisResult, QuerySemanticFact, QuerySemanticOptions } from '../analysis/sdbl/semanticTypes';
-import type { QueryAnalysisResult, QueryExpression } from '../analysis/sdbl/syntax/types';
+import { unwrapGroups as unwrapExpression } from '../analysis/sdbl/syntax/queryExpressions';
+import type { QueryAnalysisResult } from '../analysis/sdbl/syntax/types';
+import type { QueryExpression, QueryPackagesResult, QueryPackagesSelection, SdblApi } from '../contracts/query';
 import { createSourceCache } from '../cache/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 import { TargetMetadata } from '../ruleApi/metadataApi';
 import type { ConfigurationProperties, DependencySnapshot, TargetSnapshot } from '../contracts/targets';
-import type { EffectiveRuleSettings, RuleContext, RuleDefinition, RuleInput } from '../contracts/rule';
+import type { BslApi, EffectiveRuleSettings, RuleContext, RuleDefinition, RuleInput } from '../contracts/rule';
 import { normalizeIssues, unpackRuleResult } from './normalizeIssues';
 import { errorStatus, SourceDataError, sourceError } from '../core/sourceError';
-import { comparePlatformToolsVersions } from '../core/ruleCatalog/ruleVersions';
 import type { CommonModuleFlagsRead, CompactIssue, RequestSource, Resource, RuleRef, TargetData, WorkerPair } from '../core/requests/targetData';
 
 function input<T>(prefetched: Resource<T> | undefined, read: () => Promise<T>): Promise<T> {
@@ -87,15 +97,13 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 	};
 	let formModule: FormModuleFacts | undefined;
 	let formBsl: BslAnalysisResult | undefined;
+	let syntax: ReturnType<typeof callSyntax> | undefined;
 	let moduleCalls: ReturnType<typeof callFacts> | undefined;
 	let callerIndex: ReturnType<typeof createCallScopeIndex> | undefined;
 	const providerDigests = new WeakMap<DependencySnapshot, string>();
 	let prospective: ReturnType<typeof prospectiveCallScope> | undefined;
 	let formAssignments: ReturnType<typeof assignmentFacts> | undefined;
-	let queryAnalysis: Promise<QueryAnalysisResult> | undefined;
 	const querySemantics = targetQuerySemantics(token, source);
-	let layoutAnalysis: ReturnType<typeof targetBslLayout> | undefined;
-	let namingAnalysis: ReturnType<typeof targetNamingAnalysis> | undefined;
 	const assertTargetActive = () => {
 		if (token.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 	};
@@ -103,13 +111,26 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		callerIndex ??= createCallScopeIndex(analysis.model, assertTargetActive);
 	const getModuleCalls = (analysis: BslAnalysisResult | undefined) => moduleCalls ??= callFacts(
 		analysis, assertTargetActive, analysis?.status === 'ready' ? getCallerIndex(analysis) : undefined);
+	let memberIndex: ReturnType<typeof memberAccessIndex> | undefined;
 	let flow: ReturnType<typeof flowIndex> | undefined;
+	let scopes: ReturnType<GetVariableScopes> | undefined;
+	const getScopes: GetVariableScopes = model => {
+		if (scopes?.model !== model) { scopes = buildVariableScopes(model, assertTargetActive); }
+		return scopes;
+	};
+	const layoutAnalysis = targetBslLayout(assertTargetActive);
+	let queryIndex: ReturnType<typeof layoutAnalysis.indexFor> | undefined;
+	const namingAnalysis = targetNamingAnalysis(assertTargetActive, getScopes);
+	const getFlow = (model: BslModel) => flow ??= flowIndex(model, layoutAnalysis.indexFor(model), assertTargetActive, getScopes);
 	let localFacts: ReturnType<typeof createLocalValueFacts> | undefined;
 	const { moduleInfo } = createModuleInfo(project, target);
 	const retryCancelled = (e: unknown) => e instanceof SourceDataError && e.code === 'cancelled';
 	const configuration = createSourceCache<'configuration', Promise<ConfigurationProperties>>(retryCancelled);
 	const detail = createSourceCache<'target',Promise<TargetSnapshot>>(retryCancelled);
+	const memberFacts = createSourceCache<'members', { result: ReturnType<typeof computeMemberAccesses>; reads: Set<string> }>();
 	const bslAnalysis = createSourceCache<'bsl',Promise<BslAnalysisResult>>(retryCancelled);
+	const queryAnalysis = createSourceCache<'queries', Promise<QueryAnalysisResult>>(retryCancelled);
+	const projectQueries = targetQueryResults(assertTargetActive);
 	const commonModuleFlags = createSourceCache<'flags', Promise<CommonModuleFlagsRead>>(retryCancelled);
 	const metadata = new TargetMetadata(target, source, project);
 	const related = createSourceCache<string, Promise<DependencySnapshot>>(retryCancelled);
@@ -138,7 +159,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 			return snapshot as DependencySnapshot;
 		};
 		const getBslAnalysis = () => bslAnalysis.getOrCompute('bsl', () => readBsl().then(snapshot => analyzeBsl(snapshot, token)));
-		const getQueryAnalysis = () => queryAnalysis ??= getBslAnalysis().then(bsl => analyzeQueries(bsl, token));
+		const getQueryAnalysis = () => queryAnalysis.getOrCompute('queries', () => getBslAnalysis().then(bsl => analyzeQueries(bsl, token)));
 		const trackAnalysis = <T>(message: string, analyze: () => Promise<T>): Promise<T> => {
 			if (target.sourceKind !== 'bsl') {
 				return track(Promise.reject(new SourceDataError('unsupportedSource', message)));
@@ -154,40 +175,62 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		const checkCancellation = (): void => {
 			if (cancellation.isCancellationRequested) { throw new SourceDataError('cancelled', 'Операция отменена.'); }
 		};
-		function analyzeBslLayout(selection: { readonly section: 'blocks' }): Promise<BslLayoutBlocksResult>;
-		function analyzeBslLayout(selection: { readonly section: 'queries' }): Promise<BslLayoutQueriesResult>;
-		function analyzeBslLayout(selection: BslLayoutSelection): Promise<BslLayoutResult>;
-		function analyzeBslLayout(input: BslLayoutSelection): Promise<BslLayoutResult> {
+		const unsupportedBsl = 'Анализ BSL доступен только для модуля.';
+		function collect<T>(extra: unknown[], prepare: () => {
+			worker?: boolean;
+			empty?: () => T;
+			project: (analysis: Extract<BslAnalysisResult, { status: 'ready' }>) => T;
+		}) {
 			return track((async () => {
 				assertActive();
-				const selection = normalizeBslLayoutSelection(input);
-				if (target.sourceKind !== 'bsl') {
-					throw new SourceDataError('unsupportedSource', 'Анализ BSL доступен только для модуля.');
-				}
-				if (requiresWorker()) {
-					return freezeSnapshot({ status: 'skipped' as const, section: selection.section, reason: 'worker-required' as const });
-				}
-				layoutAnalysis ??= targetBslLayout(assertTargetActive);
-				const analyze = layoutAnalysis;
-				const result = await trackAnalysis('Анализ BSL доступен только для модуля.',
-					() => analyze(selection, getBslAnalysis, getQueryAnalysis));
+				noExtraArgs(extra);
+				const request = prepare();
+				if (target.sourceKind !== 'bsl') { throw new SourceDataError('unsupportedSource', unsupportedBsl); }
+				if (request.worker && requiresWorker()) { return freezeSnapshot({ status: 'skipped', reason: 'worker-required' } as const); }
+				if (request.empty) { return request.empty(); }
+				const result = await trackAnalysis(unsupportedBsl, async () => {
+					const analysis = await getBslAnalysis();
+					assertActive();
+					return analysis.status === 'skipped' ? analysis : request.project(analysis);
+				});
 				assertActive();
 				return result;
 			})());
 		}
-		function unwrapQueryGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
-		function unwrapQueryGroups(expression: QueryExpression | null | undefined) {
-			return expression === null || expression === undefined ? expression : unwrapGroups(expression, checkCancellation);
+		function unwrapGroups<T extends QueryExpression | null | undefined>(expression: T): T extends null | undefined ? T : QueryExpression;
+		function unwrapGroups(expression: QueryExpression | null | undefined, ...extra: unknown[]) {
+			assertActive();
+			noExtraArgs(extra);
+			return expression === null || expression === undefined ? expression : unwrapExpression(expression, assertActive);
 		}
-		function semantics(): Promise<QuerySemanticAnalysisResult>;
-		function semantics(options: { readonly metadata: true }): Promise<QueryMetadataAnalysisResult>;
-		function semantics<F extends QuerySemanticFact>(options: { readonly facts: readonly F[] }): Promise<QueryFactsAnalysisResult<F>>;
-		function semantics(options?: QuerySemanticOptions): Promise<QuerySemanticAnalysisResult> {
-			return trackAnalysis(unsupportedQuery, async () => {
-				const result = await querySemantics(ruleId, getQueryAnalysis, usedQueryReads, options);
-				metadata.remember(result);
+		function packages<const S extends QueryPackagesSelection>(input: S): Promise<QueryPackagesResult<S>>;
+		function packages(input?: QueryPackagesSelection): Promise<QueryPackagesResult>;
+		function packages(input?: unknown, ...extra: unknown[]): Promise<QueryPackagesResult> {
+			return track((async (): Promise<QueryPackagesResult> => {
+				assertActive();
+				noExtraArgs(extra);
+				const selection = normalizeQueryPackagesSelection(input);
+				if (target.sourceKind !== 'bsl') { throw new SourceDataError('unsupportedSource', unsupportedQuery); }
+				if (selection.needsLayout && requiresWorker()) {
+					return freezeSnapshot({ status: 'skipped', reason: 'worker-required' });
+				}
+				const result = await trackAnalysis(unsupportedQuery, async () => {
+					if (selection.needsLayout && !queryIndex) {
+						const bsl = await getBslAnalysis();
+						assertActive();
+						if (bsl.status === 'skipped') { return bsl; }
+						queryIndex ??= layoutAnalysis.indexFor(bsl.model);
+					}
+					const analysis = selection.semantics
+						? await querySemantics(ruleId, getQueryAnalysis, usedQueryReads, selection.semantics)
+						: await getQueryAnalysis();
+					assertActive();
+					if (selection.semantics) { metadata.remember(analysis); }
+					return projectQueries(analysis, selection, selection.needsLayout ? queryIndex : undefined);
+				});
+				assertActive();
 				return result;
-			});
+			})());
 		}
 		function readRelated(requested: string): Promise<DependencySnapshot>;
 		function readRelated(requested: string, options: { readonly optional: true }): Promise<DependencySnapshot | undefined>;
@@ -238,18 +281,15 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		try {
 			assertActive();
 			const rule = load(ref);
-			const revision9 = (comparePlatformToolsVersions(rule.minPlatformToolsVersion, '0.9.40-rev9') ?? -1) >= 0;
-			const ruleMetadata = metadata.forRule(ruleId, usedMetadataReads, usedRoleUris, assertActive, track, revision9);
-			const readCommonFlags = () => track((async () => {
+			const ruleMetadata = metadata.forRule(ruleId, usedMetadataReads, usedRoleUris, assertActive, track);
+			const readCommonFlags = (...args: unknown[]) => track((async () => {
 				assertActive();
+				noExtraArgs(args);
 				if (moduleInfo().kind !== 'common') { return undefined; }
 				usedCommonModuleFlags = true;
 				const { flags } = await commonModuleFlags.getOrCompute('flags', () =>
 					(source(ruleId, { kind: 'readCommonModuleFlags' }) as Promise<CommonModuleFlagsRead>).then(freezeSnapshot));
-				if (!revision9 && (!flags || [flags.clientManagedApplication, flags.clientOrdinaryApplication, flags.server,
-					flags.externalConnection].includes(undefined))) {
-					throw new SourceDataError('ruleApiMigrationRequired', 'Обновите скрипт правила для работы с неполными флагами общего модуля в 0.9.40-rev9.');
-				}
+				assertActive();
 				return flags;
 			})());
 			const routes = (uri:string, form: typeof target.form): BslCallRouteServices => ({
@@ -274,10 +314,132 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 				assertActive();
 				return { projection:reply.parts.find(p => p.section==='callArguments')?.projection, dynamic };
 			};
+			function checkCallSource(): void {
+				if (target.sourceKind !== 'bsl' && target.sourceKind !== 'form') {
+					throw new SourceDataError('unsupportedSource', 'Анализ вызовов доступен только для формы или модуля BSL.');
+				}
+			}
+			function callSites(input?: unknown, ...extra: unknown[]): Promise<BslCallSitesResult> {
+				return track((async (): Promise<BslCallSitesResult> => {
+					assertActive();
+					noExtraArgs(extra);
+					const selection = normalizeBslCallSitesSelection(input);
+					checkCallSource();
+					if (requiresWorker()) { return freezeSnapshot({ status: 'skipped', reason: 'worker-required' }); }
+					if (target.sourceKind !== 'bsl') { return freezeSnapshot({ status: 'skipped', reason: 'not-applicable' }); }
+					if (selection.filter?.calleeNames.length === 0) { return freezeSnapshot({ status: 'ready', records: [] }); }
+					usedInputs.add('target');
+					const analysis = await getBslAnalysis();
+					assertActive();
+					if (analysis.status === 'skipped') { return analysis; }
+					syntax ??= callSyntax(analysis.model, moduleInfo(), assertTargetActive);
+					const result = projectCallSyntax(selection, syntax, assertActive);
+					assertActive();
+					return result;
+				})());
+			}
+			function calls(input: BslLocalCallsSelection | BslDirectCallsSelection): Promise<BslCallsResult>;
+			function calls(input: BslFlowCallsSelection): Promise<BslFlowCallsResult>;
+			function calls(input: BslCallsSelection): Promise<BslCallsResult | BslFlowCallsResult>;
+			function calls(input: BslCallsSelection, ...extra: unknown[]) {
+				return track((async (): Promise<BslCallsResult | BslFlowCallsResult> => {
+					assertActive();
+					noExtraArgs(extra);
+					const selection = normalizeBslCallsSelection(input);
+					checkCallSource();
+					if (requiresWorker()) { return freezeSnapshot({ status: 'skipped', reason: 'worker-required' }); }
+					const form = target.form;
+					if (target.sourceKind === 'bsl' ? moduleInfo().kind === 'form' : !form) {
+						return freezeSnapshot({ status: 'skipped', reason: 'not-applicable' });
+					}
+					if (emptyBslCallsSelection(selection)) {
+						return freezeSnapshot({ status: 'ready', complete: true, records: [], providers: [],
+							...(selection.flow && { uri: targetUri, sourceVersion }) });
+					}
+					const uri = form?.moduleUri ?? targetUri;
+					if (!form) { usedInputs.add('target'); }
+					const analysis = form ? await moduleAnalysis(uri) : await getBslAnalysis();
+					assertActive();
+					if (!analysis) { return freezeSnapshot({ status: 'skipped', reason: 'incomplete' }); }
+					if (analysis.status === 'skipped') { return analysis; }
+					const facts = getModuleCalls(analysis);
+					const services = routes(uri, form);
+					const result = selection.flow
+						? await flowCalls(getFlow(analysis.model), selection, facts, services)
+						: await projectBslCalls(selection, facts, services);
+					assertActive();
+					return freezeSnapshot(result);
+				})());
+			}
+			function analyzeFlow<S extends BslFlowSelection['section']>(input: Extract<BslFlowSelection, { section: S }> & { readonly section: S }): Promise<BslFlowResult<S>>;
+			function analyzeFlow(input: BslFlowSelection): Promise<BslFlowResult>;
+			function analyzeFlow(input: BslFlowSelection, ...extra: unknown[]) {
+				return track((async (): Promise<BslFlowResult> => {
+					assertActive();
+					noExtraArgs(extra);
+					const s = normalizeBslFlowSelection(input), section = s.section;
+					if (requiresWorker()) { return freezeSnapshot({ status: 'skipped', section, reason: 'worker-required' }); }
+					if (target.sourceKind !== 'bsl') { return freezeSnapshot({ status: 'skipped', section, reason: 'not-applicable' }); }
+					if (emptyFlow(s)) {
+						const base = { status: 'ready' as const, uri: targetUri, sourceVersion, records: [] };
+						return freezeSnapshot(section === 'localPatterns' ? { ...base, section, localNames: [] } : { ...base, section });
+					}
+					usedInputs.add('target');
+					const analysis = await getBslAnalysis();
+					assertActive();
+					if (analysis.status === 'skipped') { return freezeSnapshot({ ...analysis, section }); }
+					if (s.section === 'mutations') {
+						const methods = s.filter?.methodNames && new Set(s.filter.methodNames.map(n => n.toLowerCase()));
+						const found = analysis.model.bodies.some(body => {
+							assertActive(); return 'name' in body && (!methods || methods.has(body.name.text.toLowerCase()));
+						});
+						if (!found) {
+							return freezeSnapshot({ status: 'ready', section: s.section, uri: analysis.model.uri,
+								sourceVersion: analysis.model.sourceVersion, records: [] });
+						}
+					}
+					const index = getFlow(analysis.model);
+					const getLocalFacts = () => localFacts ??= createLocalValueFacts(index, moduleInfo().kind === 'common', assertTargetActive);
+					const result = await projectFlow(s, index, () => getModuleCalls(analysis), routes(targetUri, undefined), getLocalFacts, getQueryAnalysis);
+					assertActive();
+					return freezeSnapshot(result);
+				})());
+			}
+			function memberAccesses(input?: unknown, ...extra: unknown[]): Promise<BslMemberAccessesResult> {
+				return track((async (): Promise<BslMemberAccessesResult> => {
+					assertActive();
+					noExtraArgs(extra);
+					const selection = normalizeBslMemberAccessesSelection(input);
+					if (requiresWorker()) { return freezeSnapshot({ status: 'skipped', reason: 'worker-required' }); }
+					if (target.sourceKind !== 'bsl') { return freezeSnapshot({ status: 'skipped', reason: 'not-applicable' }); }
+					if (selection.filter?.access?.length === 0 || selection.filter?.names?.length === 0) {
+						return freezeSnapshot({ status: 'ready', uri: targetUri, sourceVersion, records: [], incomplete: [] });
+					}
+					usedInputs.add('target');
+					const analysis = await getBslAnalysis();
+					assertActive();
+					if (analysis.status === 'skipped') { return analysis; }
+					const entry = memberFacts.getOrCompute('members', () => {
+						const reads = new Set<string>();
+						const service = metadata.forRule(ruleId, reads, new Set(), assertActive, track);
+						memberIndex ??= memberAccessIndex(analysis.model, assertTargetActive);
+						return { reads, result: computeMemberAccesses(memberIndex, moduleInfo(), service, assertActive) };
+					});
+					try {
+						const facts = await entry.result;
+						memberIndex = undefined;
+						assertActive();
+						const result = projectMemberAccesses(facts, selection, assertActive);
+						assertActive();
+						return result;
+					} finally {
+						for (const key of entry.reads) { usedMetadataReads.add(key); }
+					}
+				})());
+			}
 			const context: RuleContext = {
 				project, target, sourceVersion, settings: freezeSnapshot(settings), cancellation,
-				checkCancellation, moduleInfo, createBranchTracker, unwrapQueryGroups,
-				readCommonModuleFlags: readCommonFlags,
+				checkCancellation,
 				read: () => track(read()),
 				analyzeForm: options => track((async () => {
 					assertActive();
@@ -307,97 +469,64 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 						calls: { plan: calls, moduleUri, dynamic, common },
 					}));
 				})()),
-				analyzeBsl: () => trackAnalysis('Анализ BSL доступен только для модуля.', getBslAnalysis),
-				analyzeBslCalls: options => track((async () => {
-					assertActive();
-					const selection = normalizeBslCallsSelection(options);
-					if (target.sourceKind !== 'bsl' && target.sourceKind !== 'form') {
-						throw new SourceDataError('unsupportedSource', 'Анализ вызовов доступен только для формы или модуля BSL.');
-					}
-					if (requiresWorker()) { return freezeSnapshot({ status: 'skipped', reason: 'worker-required' } as const); }
-					const form = target.form;
-					if (target.sourceKind === 'bsl' ? moduleInfo().kind === 'form' : !form) {
-						return freezeSnapshot({ status: 'skipped', reason: 'not-applicable' } as const);
-					}
-					if (emptyBslCallsSelection(selection)) { return freezeSnapshot({ status: 'ready', complete: true, records: [], providers: [] } as const); }
-					const uri = form?.moduleUri ?? targetUri;
-					if (!form) { usedInputs.add('target'); }
-					const analysis = form ? await moduleAnalysis(uri) : await getBslAnalysis();
-					assertActive();
-					if (!analysis) { return freezeSnapshot({ status: 'skipped', reason: 'incomplete' } as const); }
-					if (analysis.status === 'skipped') { return analysis; }
-					const facts = getModuleCalls(analysis);
-					const result = await projectBslCalls(selection, facts, routes(uri,form));
-					assertActive();
-					return freezeSnapshot(result);
-				})()),
-				analyzeBslExports: input => track((async () => {
-					assertActive();
-					const selection = normalizeBslExportsSelection(input, assertActive);
-					if (requiresWorker()) { return freezeSnapshot({status:'skipped',reason:'worker-required'} as const); }
-					if (target.sourceKind !== 'bsl') { return freezeSnapshot({status:'skipped',reason:'not-applicable'} as const); }
-					if (!selection.requests.length) { return freezeSnapshot({status:'ready',records:[]} as const); }
-					usedInputs.add('target');
-					const analysis = await getBslAnalysis();
-					assertActive();
-					if (analysis.status === 'skipped') { return analysis; }
-					layoutAnalysis ??= targetBslLayout(assertTargetActive);
-					flow ??= flowIndex(analysis.model,layoutAnalysis.indexFor(analysis.model),assertTargetActive);
-					prospective ??= prospectiveCallScope(flow, assertTargetActive, getCallerIndex(analysis));
-					return projectBslExports(selection, prospective, {
-						module:moduleInfo(),metadata:ruleMetadata,readCommonFlags,readIndex,check:assertActive,
-						readFormContext: names => readFormRoots(names,
-							(formModule ??= formModuleFacts(analysis, assertTargetActive)).dynamicAttributes === true),
-					});
-				})()),
-				analyzeBslFlow: input => track((async ():Promise<BslFlowResult> => {
-					assertActive(); const s=normalizeBslFlowSelection(input), section=s.section, form=target.form;
-					if (requiresWorker()) { return freezeSnapshot({status:'skipped',section,reason:'worker-required'} as const); }
-					if (target.sourceKind!=='bsl' && (s.section!=='calls' || target.sourceKind!=='form' || !form) ||
-						s.section==='calls' && target.sourceKind==='bsl' && moduleInfo().kind==='form') { return freezeSnapshot({status:'skipped',section,reason:'not-applicable'} as const); }
-					const uri=form?.moduleUri??targetUri;
-					if (emptyFlow(s)) { const base={status:'ready' as const,uri,sourceVersion,records:[]};
-						return freezeSnapshot(section==='calls' ? {...base,section,providers:[],complete:true} :
-							section==='localPatterns' ? {...base,section,localNames:[]} : {...base,section}); }
-					if (!form) { usedInputs.add('target'); }
-					const analysis=form ? await moduleAnalysis(uri) : await getBslAnalysis(); assertActive();
-					if (!analysis || analysis.status==='skipped') { return freezeSnapshot({status:'skipped',section,reason:analysis?.reason??'incomplete'} as const); }
-					if (s.section === 'mutations') {
-						// No selected declaration: don't prepare scopes, calls or the statement index for this rule.
-						const methods = new Set(s.methodNames.map(n => n.toLowerCase()));
-						const found = analysis.model.bodies.some(body => {
-							assertActive(); return 'name' in body && methods.has(body.name.text.toLowerCase());
-						});
-						if (!found) { return freezeSnapshot({status:'ready',section:s.section,uri,sourceVersion:analysis.model.sourceVersion,records:[]} as const); }
-					}
-					layoutAnalysis ??= targetBslLayout(assertTargetActive);
-					flow ??= flowIndex(analysis.model,layoutAnalysis.indexFor(analysis.model),assertTargetActive);
-					const index = flow;
-					const getLocalFacts = () => localFacts ??= createLocalValueFacts(index, !form && moduleInfo().kind==='common', assertTargetActive);
-					const result=await projectFlow(s,index,()=>getModuleCalls(analysis),routes(uri,form),getLocalFacts,getQueryAnalysis);
-					assertActive(); return freezeSnapshot(result);
-				})()),
-				analyzeBslLayout,
-				analyzeBslNames: options => track((async () => {
-					assertActive();
-					const selection = normalizeBslNamesSelection(options);
-					if (target.sourceKind !== 'bsl') {
-						throw new SourceDataError('unsupportedSource', 'Анализ BSL доступен только для модуля.');
-					}
-					if (requiresWorker()) {
-						return freezeSnapshot({ status:'skipped' as const, section:selection.section, reason:'worker-required' });
-					}
-					const empty = emptyNames(selection);
-					if (empty) { return empty; }
-					const result = await trackAnalysis('Анализ BSL доступен только для модуля.', async () => {
+				bsl: Object.freeze<BslApi>({
+					moduleInfo: (...args: unknown[]) => { noExtraArgs(args); return moduleInfo(); },
+					readCommonModuleFlags: readCommonFlags,
+					createBranchTracker: (all, resolveFlag, ...extra: unknown[]) => {
+						noExtraArgs(extra);
+						if (!Number.isInteger(all) || typeof resolveFlag !== 'function') {
+							throw new TypeError('Для обработки директив нужны маска и функция разрешения флага.');
+						}
+						return createBranchTracker(all, resolveFlag);
+					},
+					callSites, calls, flow: analyzeFlow, memberAccesses,
+					exports: (input, ...extra: unknown[]) => track((async () => {
+						assertActive();
+						noExtraArgs(extra);
+						const selection = normalizeBslExportsSelection(input, assertActive);
+						if (requiresWorker()) { return freezeSnapshot({status:'skipped',reason:'worker-required'} as const); }
+						if (target.sourceKind !== 'bsl') { return freezeSnapshot({status:'skipped',reason:'not-applicable'} as const); }
+						if (!selection.requests.length) { return freezeSnapshot({status:'ready',records:[]} as const); }
+						usedInputs.add('target');
 						const analysis = await getBslAnalysis();
 						assertActive();
-						namingAnalysis ??= targetNamingAnalysis(assertTargetActive);
-						return namingAnalysis(analysis, selection);
-					});
-					assertActive();
-					return result;
-				})()),
+						if (analysis.status === 'skipped') { return analysis; }
+						prospective ??= prospectiveCallScope(getFlow(analysis.model), assertTargetActive, getCallerIndex(analysis));
+						const result = await projectBslExports(selection, prospective, {
+							module:moduleInfo(),metadata:ruleMetadata,readCommonFlags,readIndex,check:assertActive,
+							readFormContext: names => readFormRoots(names,
+								(formModule ??= formModuleFacts(analysis, assertTargetActive)).dynamicAttributes === true),
+						});
+						assertActive();
+						return result;
+					})()),
+					tokens: (input, ...extra: unknown[]) => collect(extra, () => {
+						const selection = normalizeBslTokensSelection(input);
+						return { project: analysis => layoutAnalysis.tokens(analysis.model, selection, assertActive) };
+					}),
+					bodies: (input, ...extra: unknown[]) => collect(extra, () => {
+						const selection = normalizeBslBodiesSelection(input);
+						const { filter, include } = selection;
+						return {
+							worker: !!(include || filter?.regions),
+							empty: filter?.kinds?.length === 0 || filter?.regions?.length === 0
+								? () => layoutAnalysis.emptyBodies(selection, targetUri, sourceVersion) : undefined,
+							project: analysis => layoutAnalysis.bodies(analysis, selection, namingAnalysis.methods, assertActive),
+						};
+					}),
+					variables: (input, ...extra: unknown[]) => collect(extra, () => {
+						const selection = normalizeBslVariablesSelection(input);
+						return {
+							worker: true,
+							empty: !selection.names && !selection.rhs
+								? () => freezeSnapshot({ status: 'ready' as const, declarations: [], assignments: [] }) : undefined,
+							project: analysis => namingAnalysis.variables(analysis, selection),
+						};
+					}),
+					statements: (...args: unknown[]) => collect(args, () => ({ worker: true, project: a => layoutAnalysis.statements(a.model) })),
+					blocks: (...args: unknown[]) => collect(args, () => ({ worker: true, project: a => layoutAnalysis.blocks(a.model) })),
+					alignment: (...args: unknown[]) => collect(args, () => ({ worker: true, project: a => layoutAnalysis.alignment(a.model) })),
+				}),
 				analyzeWords: words => track((async () => {
 					assertActive();
 					const input = normalizeWords(words);
@@ -408,8 +537,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					assertActive();
 					return result;
 				})()),
-				analyzeQueries: () => trackAnalysis(unsupportedQuery, getQueryAnalysis),
-				analyzeQuerySemantics: semantics,
+				sdbl: Object.freeze<SdblApi>({ packages, unwrapGroups }),
 				metadata: ruleMetadata,
 				readRelated,
 				readConfiguration: () => {

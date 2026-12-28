@@ -91,9 +91,9 @@ const toggle = title => /** @type {const} */ ({ type: 'boolean', default: true, 
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion: 2,
-	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev18',
+	apiVersion: 3,
+	version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
 	execution: 'worker',
 	id: 'variable-parameter-naming',
 	title: 'Имена переменных и параметров',
@@ -104,7 +104,7 @@ module.exports = {
 	defaultEnabled: true,
 	defaultSeverity: 'warning',
 	showSuccessBadge: false,
-	requires: ['moduleInfo', 'analyzeBslNames', 'checkCancellation'],
+	requires: ['bsl.moduleInfo', 'bsl.variables', 'checkCancellation'],
 	references: [
 		{ title: 'Стандарт 1С №454 «Имена переменных»', url: 'https://its.1c.ru/db/content/v8std/src/400/100/i8100454.htm' },
 		{ title: 'Стандарт 1С №640 «Имена параметров процедур и функций»', url: 'https://its.1c.ru/db/content/v8std/src/400/100/i8100640.htm', points: ['1'] },
@@ -117,7 +117,7 @@ module.exports = {
 		checkRhsNameContract: toggle('Тип в имени и правая часть присваивания'),
 	},
 	documentation: 'Четыре независимые проверки включены по умолчанию. Формальные параметры и переменные отмечаются при объявлении, неявные имена общих модулей — на первом присваивании или заголовке цикла. Для короткого подтверждённого итератора длиной 1–2 символа регистр и длина не проверяются; начальное подчёркивание проверяется независимо. Четвёртая галочка проверяет проектное соглашение об именах, а не фактические типы: только явно обозначенная семья имени и известная форма RHS. Неизвестные формы, поля, неоднозначные привязки и параметры перехватов пропускаются. Автоматического переименования нет.',
-	changes: '1.0.0: первая проверка по общим лексическим фактам имён BSL.',
+	changes: '1.1.1 — правило использует bsl.moduleInfo, bsl.variables API 3.',
 	/** @param {import('../docs/code-style-authoring/code-style').RuleContext} context */
 	async check(context) {
 		context.checkCancellation();
@@ -127,11 +127,10 @@ module.exports = {
 		const names = !!(checkInitialCapital || checkLeadingUnderscore || checkMinimumLength);
 		const rhs = !!checkRhsNameContract;
 		if (!names && !rhs) { return []; }
-		const common = context.moduleInfo().kind === 'common';
-		const result = await context.analyzeBslNames({ section: 'variables', names, rhs });
+		const common = context.bsl.moduleInfo().kind === 'common';
+		const result = await context.bsl.variables({ names, rhs });
 		context.checkCancellation();
 		if (result.status === 'skipped') { return { status: 'skipped' }; }
-		if (result.section !== 'variables') { throw new Error('Не получены факты имён переменных.'); }
 
 		/** @type {Map<string, {name: string, range: RangeDto}>} */
 		const explicit = new Map();

@@ -178,7 +178,7 @@ suite('Code Style: metadata.roleRights', () => {
 				const dto = structuredClone(await sources.request(request, token, token, id)) as RoleRightsResponse;
 				replies.push(dto);
 				return dto;
-			}).forRule('test', new Set(), new Set(), () => {}, promise => promise, true);
+			}).forRule('test', new Set(), new Set(), () => {}, promise => promise);
 			const host = api(), local = api();
 			assert.equal(host.supportsRoleRightsObjectKinds, true);
 			const full = await local.roleRights();
@@ -251,7 +251,7 @@ suite('Code Style: metadata.roleRights', () => {
 					const response = structuredClone(await sources.request(request, token, token, id)) as RoleRightsResponse;
 					replies.push(response);
 					return response;
-				}).forRule('test', new Set(), used, () => {}, promise => promise, true);
+				}).forRule('test', new Set(), used, () => {}, promise => promise);
 				if (mode !== 'noBase') { await metadata.roleRights(); }
 				const result = await metadata.roleRights('Role.Junior');
 				await metadata.roleRights('Role.Junior');
@@ -274,7 +274,7 @@ suite('Code Style: metadata.roleRights', () => {
 				assert.equal(result.effectiveRight(fullName, 'Delete')?.value, 'unknown');
 				if (mode === 'shared') {
 					const fresh = new TargetMetadata(target, async () => reply)
-						.forRule('test', new Set(), new Set(), () => {}, promise => promise, true);
+						.forRule('test', new Set(), new Set(), () => {}, promise => promise);
 					await assert.rejects(fresh.roleRights('Role.Junior'), { code: 'workerFailed' });
 				}
 			}
@@ -363,7 +363,7 @@ suite('Code Style: metadata.roleRights', () => {
 				assert.equal(request.kind, 'readRoleRights');
 				requests.push(request.selection?.names);
 				return sources.request(request, token, token, id);
-			}).forRule('test', new Set(), used, () => {}, promise => promise, true);
+			}).forRule('test', new Set(), used, () => {}, promise => promise);
 			const calls = sourceCalls();
 			const full = metadata.roleRights('Role.Test');
 			const narrow = metadata.roleRights('Role.Test', { names: ['Delete'] });
@@ -396,7 +396,7 @@ suite('Code Style: metadata.roleRights', () => {
 		try {
 			await pool.start();
 			const scripts = await Promise.all(['read-a', 'read-b'].map(async id => {
-				const definition = rule(id, { sourceKinds: ['metadata'], minPlatformToolsVersion: '0.9.40-rev9' });
+				const definition = rule(id, { sourceKinds: ['metadata'] });
 				const file = await e.write(id + '.cjs', `module.exports = { ...${JSON.stringify(definition)},
 					async check({ metadata, settings }) {
 						const assert = require('node:assert/strict');
@@ -558,8 +558,55 @@ suite('Code Style: metadata.roleRights', () => {
 		assert.deepEqual([ordinary[0].fullName, ordinary[0].displayName, ordinary[0].value], ['Catalog.0', '0', false]);
 		assert.ok(keys > 0);
 		assert.equal(rows, objects.length);
-		checksUntilCancel = 16;
+		checksUntilCancel = 1;
 		assert.throws(() => [...result.effectiveRights('Read', options)], /Отмена/u);
+	});
+
+	test('#125: индекс разрешений делится на снимке, сохраняя порядок, повтор и неизвестные виды', () => {
+		let visits = 0, recordVisits = 0;
+		const counted = <T>(items: T[], visit: () => void) => new Proxy(items, {
+			get(target, key) {
+				if (typeof key === 'string' && /^\d+$/u.test(key)) { visit(); }
+				return Reflect.get(target, key);
+			},
+		});
+		const object = (kind: string, name: string) => ({ kind, name, fullName: `${kind}.${name}`, displayName: name });
+		const goods = object('Catalog', 'Goods'), other = object('Catalog', 'Other');
+		const language = object('Language', 'Русский'), intf = object('Interface', 'Default');
+		const objects = [language, goods, ...Array.from({ length: 32 }, (_, i) => object('Catalog', String(i))),
+			other, intf, goods];
+		const names = ['Read', 'Delete', 'Update'];
+		const records = [
+			{ fullName: goods.fullName, name: 'Read', value: true, restricted: false },
+			{ fullName: goods.fullName.toUpperCase(), name: 'read', value: false, restricted: false },
+			{ fullName: goods.fullName, name: 'Delete', value: true, restricted: true },
+			{ fullName: other.fullName, name: 'Update', value: true, restricted: false },
+		];
+		const snapshot: RoleRightsData = { ...data, rightsByKind: { Catalog: names },
+			objects: counted(objects, () => { visits++; }), records: counted(records, () => { recordVisits++; }) };
+		const indexes = new WeakMap();
+		let checksUntilCancel = Infinity;
+		const first = roleRightsResult(snapshot, () => { if (--checksUntilCancel === 0) { throw Error('Отмена'); } }, indexes);
+		assert.equal(first.status, 'ready');
+		checksUntilCancel = 16;
+		assert.throws(() => [...first.effectiveRights('Read', { includeDenied: false })], /Отмена/u);
+		assert.ok(visits > 0 && visits < objects.length);
+		visits = 0;
+		const second = roleRightsResult(snapshot, () => {}, indexes);
+		assert.equal(second.status, 'ready');
+		const reduced = names.map(name => [...second.effectiveRights(name, { includeDenied: false })]);
+		assert.deepEqual(reduced.map(rows => rows.map(row => [row.name, row.value])), [
+			[[language.name, 'unknown'], [intf.name, 'unknown']],
+			[[language.name, 'unknown'], [goods.name, true], [intf.name, 'unknown'], [goods.name, true]],
+			[[language.name, 'unknown'], [other.name, true], [intf.name, 'unknown']],
+		]);
+		const candidates = reduced.reduce((sum, rows) => sum + rows.length, 0);
+		assert.deepEqual([visits, recordVisits], [objects.length + candidates, records.length]);
+		visits = 0;
+		for (const [i, name] of names.entries()) {
+			assert.deepEqual(reduced[i], [...second.effectiveRights(name)].filter(row => row.value !== false));
+		}
+		assert.equal(visits, names.length * objects.length);
 	});
 
 	test('#78: один индекс старшей роли на снимок, одна строка на проверку, отмена и отбор', () => {

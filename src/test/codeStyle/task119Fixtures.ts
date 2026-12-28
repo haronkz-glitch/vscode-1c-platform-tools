@@ -16,7 +16,7 @@ import type { BslCallRouteServices } from '../../features/codeStyle/ruleApi/targ
 import type { RuleContext } from '../../features/codeStyle/contracts/rule';
 import type { BslExportsSelection } from '../../features/codeStyle/contracts/bslExports';
 import type { CommonModuleFlags } from '../../features/codeStyle/analysis/bsl/types';
-import { bspContext, type ModuleFixture } from './bspRuleHelpers';
+import { bspFixture, type ModuleFixture } from './bspRuleHelpers';
 import { unusedContextMethods, token } from './helpers';
 
 export const server = 'ОбщегоНазначения', client = server + 'Клиент', shared = client + 'Сервер';
@@ -51,12 +51,13 @@ export function task119Context(lines: readonly string[], fixture: ModuleFixture 
 		routes?: Partial<BslCallRouteServices>;
 		context?: Partial<RuleContext>;
 	} = {}) {
-	const base = {...bspContext(lines, fixture, options),...setup.context};
-	const module = base.moduleInfo(), check = base.checkCancellation;
+	const { context: caller, getAnalysis } = bspFixture(lines, fixture, options);
+	const base = { ...caller, ...setup.context };
+	const module = base.bsl.moduleInfo(), check = base.checkCancellation;
 	const scripts = setup.providers ?? providerScripts, providerFlags = setup.providerFlags ?? supplied;
 	const counts = { properties:0, index:0, form:0, names:0, query:0 };
 	const providerNames = new Map(Object.keys(scripts).map(name=>[name.toLowerCase(),name]));
-	const readFlags = setup.routes?.readCommonFlags ?? base.readCommonModuleFlags;
+	const readFlags = setup.routes?.readCommonFlags ?? base.bsl.readCommonModuleFlags;
 	let callerFlags: ReturnType<typeof readFlags> | undefined;
 	const commonFlags = () => callerFlags ??= readFlags();
 	const route: BslCallRouteServices = {
@@ -78,37 +79,37 @@ export function task119Context(lines: readonly string[], fixture: ModuleFixture 
 	const getIndex = (model: Parameters<typeof flowIndex>[0]) => index ??= flowIndex(model, buildStatementLayout(model,check),check);
 	let values: ReturnType<typeof createLocalValueFacts> | undefined;
 	const context: RuleContext = {
-		...base, readCommonModuleFlags: commonFlags,
-		analyzeBsl: (() => {
-			let result: ReturnType<RuleContext['analyzeBsl']> | undefined;
-			return () => result ??= base.analyzeBsl();
-		})(),
-		analyzeBslFlow: async selection=>{
-			selection = normalizeBslFlowSelection(selection);
-			assert.equal(selection.section,'localPatterns');
-			if (emptyFlow(selection)) { return {status:'ready',section:selection.section,uri:base.target.uri,
-				sourceVersion:base.sourceVersion,records:[],localNames:[]}; }
-			const bsl = await context.analyzeBsl();
-			if (bsl.status !== 'ready') { return {status:'skipped',section:selection.section,reason:'incomplete'}; }
-			const ix = getIndex(bsl.model);
-			return projectFlow(selection,ix,()=>callFacts(bsl),route,()=> {
-				if (!values) { counts.names++; values=createLocalValueFacts(ix,module.kind==='common',check); }
-				return values;
-			}, async () => { counts.query++; return analyzeQueries(bsl,token); });
-		},
-		analyzeBslExports: async (selection:BslExportsSelection)=>{
-			check();
-			selection = normalizeBslExportsSelection(selection,check);
-			if (!selection.requests.length) { return {status:'ready',records:[]}; }
-			const bsl = await context.analyzeBsl();
-			if (bsl.status !== 'ready') { return {status:'skipped',reason:'incomplete'}; }
-			const scope = prospectiveCallScope(getIndex(bsl.model),check);
-			return projectBslExports(selection,scope,{...route,module,readIndex:async file=>{
-				const name = [...providerNames.values()].find(candidate=>decodeURIComponent(file).includes('/'+candidate+'/'));
-				assert.ok(name,file);
-				counts.index++;
-				return commonMethodSnapshot(analyzeBsl({uri:file,version:'1',text:scripts[name]},token),check);
-			}});
+		...base,
+		bsl: {
+			...base.bsl,
+			readCommonModuleFlags: commonFlags,
+			flow: (async (selection: import('../../features/codeStyle/contracts/bslFlow').BslFlowSelection) => {
+				selection = normalizeBslFlowSelection(selection);
+				assert.equal(selection.section,'localPatterns');
+				if (emptyFlow(selection)) { return {status:'ready',section:selection.section,uri:base.target.uri,
+					sourceVersion:base.sourceVersion,records:[],localNames:[]}; }
+				const bsl = getAnalysis();
+				if (bsl.status !== 'ready') { return {status:'skipped',section:selection.section,reason:'incomplete'}; }
+				const ix = getIndex(bsl.model);
+				return projectFlow(selection,ix,()=>callFacts(bsl),route,()=> {
+					if (!values) { counts.names++; values=createLocalValueFacts(ix,module.kind==='common',check); }
+					return values;
+				}, async () => { counts.query++; return analyzeQueries(bsl,token); });
+			}) as RuleContext['bsl']['flow'],
+			exports: async (selection:BslExportsSelection)=>{
+				check();
+				selection = normalizeBslExportsSelection(selection,check);
+				if (!selection.requests.length) { return {status:'ready',records:[]}; }
+				const bsl = getAnalysis();
+				if (bsl.status !== 'ready') { return {status:'skipped',reason:'incomplete'}; }
+				const scope = prospectiveCallScope(getIndex(bsl.model),check);
+				return projectBslExports(selection,scope,{...route,module,readIndex:async file=>{
+					const name = [...providerNames.values()].find(candidate=>decodeURIComponent(file).includes('/'+candidate+'/'));
+					assert.ok(name,file);
+					counts.index++;
+					return commonMethodSnapshot(analyzeBsl({uri:file,version:'1',text:scripts[name]},token),check);
+				}});
+			},
 		},
 	};
 	return { context, counts, metadata:route.metadata };

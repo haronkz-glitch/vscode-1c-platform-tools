@@ -4,10 +4,10 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev2',
-	requires: ['analyzeBsl', 'checkCancellation'],
+	apiVersion: 3,
+	version: '1.2.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.bodies', 'checkCancellation'],
 	id: 'method-description',
 	title: 'Описание процедур и функций',
 	description: 'Проверяет документацию методов BSL в выбранных областях и у экспортных методов.',
@@ -89,11 +89,7 @@ const documentation = `Правило проверяет комментарии 
 //#endregion
 
 //#region Изменения
-const changes = `1.1.0 — добавлен переключатель описания состава структур и колонок (по умолчанию включён).
-Уточнены замечания: они называют проблемный параметр, вложенное свойство, тип или строку и подсказывают исправление.
-1.0.0 — первый нумерованный выпуск. Правило перешло на API 2 и штатную отмену.
-Имя метода берётся из общей модели BSL. Сохранены настройки, исключение для коротких
-процедур, порядок замечаний и ссылки на стандарты.`;
+const changes = '1.2.1 — правило использует bsl.bodies API 3.';
 //#endregion
 
 //#region Параметры
@@ -129,9 +125,8 @@ const options = {
  * @typedef {import('../docs/code-style-authoring/code-style').RuleContext<typeof options>} Context
  * @typedef {Context['settings']['options']} Settings
  * @typedef {Context['checkCancellation']} CheckCancellation
- * @typedef {import('../docs/code-style-authoring/code-style').BslToken} BslToken
- * @typedef {Extract<import('../docs/code-style-authoring/code-style').BslBody, { kind: 'procedure' | 'function' }>} Method
- * @typedef {{ text: string, indent: number, range: BslToken['range'] }} Row
+ * @typedef {import('../docs/code-style-authoring/code-style').BslMethodLayout} Method
+ * @typedef {import('../docs/code-style-authoring/code-style').BslCommentRow} Row
  * @typedef {(message: string, row?: Row) => void} Report
  * @typedef {{ kind: string, heading: Row, rows: Row[], contentIndent?: number }} Section
  */
@@ -144,39 +139,34 @@ async function check(context) {
 	const { checkCancellation, settings: { options } } = context;
 	checkCancellation();
 	if (!options.publicInterface && !options.internalInterface && !options.privateMethods && !options.exportedMethods) { return []; }
-	const result = await context.analyzeBsl();
+	const result = await context.bsl.bodies({
+		filter: { kinds: ['procedure', 'function'] }, include: { layout: true },
+	});
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
-	const { tokens, bodies, lines, nonBlankPrefix, uri } = result.model;
+	const { records, uri } = result;
 	/** @type {import('../docs/code-style-authoring/code-style').RuleIssue[]} */
 	const issues = [];
-	/** @type {number[]} */
-	const regions = [];
-	let enabledDepth = 0;
-	let index = 0;
-	for (const body of bodies) {
+	for (const { body, exported, layout } of records) {
 		checkCancellation();
-		if (body.kind !== 'procedure' && body.kind !== 'function') { continue; }
-		while (tokens[index] !== body.headerStart) {
-			checkCancellation();
-			enabledDepth += updateRegions(tokens[index++], regions, options);
-		}
-		const exported = body.headerEnd.keyword === 'export';
-		if (!enabledDepth && !(options.exportedMethods && exported)) { continue; }
-
+		if (!layout || (body.kind !== 'procedure' && body.kind !== 'function')) { continue; }
+		const { kind, name } = body;
+		const { regions, parameters } = layout;
+		if (!(options.exportedMethods && exported) && !regions.some(region => {
+			const option = REGIONS.get(region.toLowerCase());
+			return option !== undefined && options[option] === true;
+		})) { continue; }
 		/** @type {Report} */
 		const report = (message, row) => {
-			issues.push({ message, location: { uri, range: (row ?? body.name).range } });
+			issues.push({ message, location: { uri, range: row?.range ?? name.range } });
 		};
-		const comment = readComment(tokens, lines, index, checkCancellation);
+		const comment = description(layout.comment, checkCancellation);
 		if (!comment) {
-			const short = body.kind === 'procedure' && !exported && isShortProcedure(body, nonBlankPrefix, options.maxShortProcedureLines)
-				&& !readParameters(tokens, index, body, checkCancellation).length;
-			if (!short) { report(`Отсутствует документирующий комментарий к методу «${body.name.text}»`); }
+			const short = kind === 'procedure' && !exported && !parameters.length && layout.nonBlankLines <= options.maxShortProcedureLines;
+			if (!short) { report(`Отсутствует документирующий комментарий к методу «${name.text}»`); }
 		} else if (options.purpose || options.parameters || options.returnValue || options.formatting) {
-			const parameters = options.parameters || options.formatting ? readParameters(tokens, index, body, checkCancellation) : [];
-			checkComment(comment, body.kind, parameters, options, report, checkCancellation);
+			checkComment(comment, kind, parameters, options, report, checkCancellation);
 		}
 	}
 	return issues.sort((a, b) => a.location.range.start.line - b.location.range.start.line
@@ -184,76 +174,13 @@ async function check(context) {
 }
 //#endregion
 
-//#region Области и параметры метода
+//#region Области метода
 /** @type {Map<string, keyof Settings>} */
 const REGIONS = new Map([
 	['программныйинтерфейс', 'publicInterface'], ['public', 'publicInterface'],
 	['служебныйпрограммныйинтерфейс', 'internalInterface'], ['internal', 'internalInterface'],
 	['служебныепроцедурыифункции', 'privateMethods'], ['private', 'privateMethods'],
 ]);
-const PARAMETER_MODIFIER = /^(?:знач|val)$/iu;
-
-/**
- * @param {BslToken} token
- * @param {number[]} stack
- * @param {Settings} options
- */
-function updateRegions(token, stack, options) {
-	if (token.kind !== 'preprocessor') { return 0; }
-	const directive = /^#\s*([\p{L}\p{M}\p{N}_]+)(?:\s+([\p{L}\p{M}\p{N}_]+))?/u.exec(token.text);
-	if (!directive) { return 0; }
-	switch (directive[1].toLowerCase()) {
-		case 'область': case 'region': {
-			const option = REGIONS.get(directive[2]?.toLowerCase());
-			const enabled = Number(option !== undefined && options[option] === true);
-			stack.push(enabled);
-			return enabled;
-		}
-		case 'конецобласти': case 'endregion':
-			return -(stack.pop() ?? 0);
-		default:
-			return 0;
-	}
-}
-
-/**
- * @param {readonly BslToken[]} tokens
- * @param {number} start
- * @param {Method} method
- * @param {CheckCancellation} checkCancellation
- */
-function readParameters(tokens, start, method, checkCancellation) {
-	const parameters = [];
-	let depth = 0;
-	let expectName = true;
-	for (let index = start + 1; tokens[index] !== method.headerEnd; index++) {
-		checkCancellation();
-		const token = tokens[index];
-		if (token.kind === 'symbol') {
-			if (token.text === '(' || token.text === '[') { depth++; }
-			if (token.text === ')' || token.text === ']') { depth--; }
-			if (depth === 1 && token.text === ',') { expectName = true; }
-		} else if (depth === 1 && expectName && token.kind === 'word' && !PARAMETER_MODIFIER.test(token.text)) {
-			parameters.push(token.text);
-			expectName = false;
-		}
-	}
-	return parameters;
-}
-
-/**
- * @param {Method} body
- * @param {readonly number[]} nonBlankPrefix
- * @param {number} maxLines
- */
-function isShortProcedure(body, nonBlankPrefix, maxLines) {
-	const start = body.headerEnd.range.end.line;
-	const end = body.boundary.range.start.line;
-	const count = start === end
-		? Number(body.inlineStart || body.inlineEnd)
-		: nonBlankPrefix[end] - nonBlankPrefix[start + 1] + Number(body.inlineStart) + Number(body.inlineEnd);
-	return count <= maxLines;
-}
 //#endregion
 
 //#region Комментарий и секции
@@ -278,47 +205,20 @@ const DECORATIVE = /^[\s=*_~\-–—+.#/\\|<>]+$/u;
 const CALL_OPTION = new RegExp(`^${ID}\\s*\\(([^()]*)\\)\\s*[-–—]\\s*\\S`, 'u');
 
 /**
- * @param {readonly BslToken[]} tokens
- * @param {readonly string[]} lines
- * @param {number} start
+ * @param {Method['comment']} comment
  * @param {CheckCancellation} checkCancellation
  */
-function readComment(tokens, lines, start, checkCancellation) {
-	let before = start - 1;
-	while (tokens[before]?.kind === 'comment') {
-		checkCancellation();
-		before--;
-	}
-	if (tokens[before]?.keyword === 'async') { start = before; }
-	let line = tokens[start].range.start.line;
-	let index = start - 1;
-	while (tokens[index]?.kind === 'annotation' && tokens[index].range.start.line === line - 1) {
-		checkCancellation();
-		line--;
-		index--;
-	}
-	/** @type {Row[]} */
-	const rows = [];
+function description(comment, checkCancellation) {
+	if (!comment) { return; }
 	let first;
 	let single = true;
-	while (tokens[index]?.kind === 'comment' && tokens[index].range.start.line === line - 1
-		&& !lines[line - 1].slice(0, tokens[index].range.start.character).trim()) {
+	for (const row of comment.rows) {
 		checkCancellation();
-		const { text, range } = tokens[index];
-		const content = text.slice(2).trimStart();
-		const indent = text.length - 2 - content.length;
-		const character = range.start.character + 2 + indent;
-		const row = { text: content.trimEnd(), indent, range: { start: { line: line - 1, character }, end: range.end } };
-		rows.push(row);
-		if (row.text && !DECORATIVE.test(row.text)) {
-			if (first) { single = false; }
-			first = row;
-		}
-		line--;
-		index--;
+		if (!row.text || DECORATIVE.test(row.text)) { continue; }
+		if (first) { single = false; break; }
+		first = row;
 	}
-	const misplaced = tokens[index]?.kind === 'annotation' && tokens[index].range.start.line === line - 1;
-	return first && { rows: rows.reverse(), first, single, misplaced };
+	return first && { ...comment, first, single };
 }
 
 /**
@@ -336,7 +236,7 @@ function nearHeading(name, heading) {
 }
 
 /**
- * @param {Row[]} rows
+ * @param {readonly Row[]} rows
  * @param {boolean} formatting
  * @param {Report} report
  * @param {CheckCancellation} checkCancellation
@@ -590,7 +490,7 @@ function checkTypes(entries, aggregateFields, report) {
 //#region Параметры, результат и варианты вызова
 /**
  * @param {Entry[]} entries
- * @param {string[]} parameters
+ * @param {readonly string[]} parameters
  * @param {Set<string>} names
  * @param {boolean} aggregateFields
  * @param {Report} report
@@ -710,9 +610,9 @@ function checkPurpose(purpose, options, report, checkCancellation) {
 }
 
 /**
- * @param {NonNullable<ReturnType<typeof readComment>>} comment
- * @param {Method['kind']} kind
- * @param {string[]} parameters
+ * @param {NonNullable<ReturnType<typeof description>>} comment
+ * @param {'procedure' | 'function'} kind
+ * @param {readonly string[]} parameters
  * @param {Settings} options
  * @param {Report} report
  * @param {CheckCancellation} checkCancellation

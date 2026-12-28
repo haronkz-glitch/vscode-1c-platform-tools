@@ -3,11 +3,20 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import { analyzeQuerySemantics } from '../../features/codeStyle/analysis/sdbl/analyzeQuerySemantics';
 import type { QueryTableField, QueryTableSchema, ReadQuerySchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
-import type { QuerySemanticPackage } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
+import type { QuerySemanticPackage, QuerySemanticAnalysisResult } from '../../features/codeStyle/analysis/sdbl/semanticTypes';
 import type { RangeDto } from '../../features/codeStyle/contracts/diagnostics';
 
 import type { KnownReadValue, RequestSource } from '../../features/codeStyle/core/requests/targetData';
 import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
+
+import { targetQueryResults } from '../../features/codeStyle/ruleApi/queryResults';
+import { normalizeQueryPackagesSelection } from '../../features/codeStyle/ruleApi/querySelection';
+import type { QueryPackagesSelection } from '../../features/codeStyle/contracts/query';
+
+export function queryPackages(analysis: QuerySemanticAnalysisResult | Awaited<ReturnType<typeof analyzeQueries>>,
+	options: QueryPackagesSelection) {
+	return targetQueryResults(() => {})(analysis, normalizeQueryPackagesSelection(options));
+}
 
 export function scalarFixture(source: RequestSource): RequestSource {
 	return async (id, req) => {

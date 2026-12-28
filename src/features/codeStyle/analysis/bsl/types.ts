@@ -1,19 +1,24 @@
+import type { BslBodyKind } from '../../contracts/bslLayout';
 import type { RangeDto } from '../../contracts/diagnostics';
 
 export type BslAnalysisResult =
 	| { readonly status: 'ready'; readonly model: BslModel }
 	| { readonly status: 'skipped'; readonly reason: 'incomplete' | 'ambiguous-structure' | 'unsupported-preprocessor' };
 
-export type BslBodyKind = 'procedure' | 'function' | 'if' | 'elsif' | 'else' | 'for' | 'while' | 'try' | 'except';
+export type { BslBodyKind };
 export type BslKeyword = BslBodyKind | 'endprocedure' | 'endfunction' | 'then' | 'endif' | 'do' | 'enddo'
 	| 'endtry' | 'async' | 'export';
 
-export interface BslToken {
-	readonly kind: 'word' | 'symbol' | 'string' | 'date' | 'comment' | 'preprocessor' | 'annotation';
+type TokenLocation = {
 	readonly text: string;
 	readonly range: RangeDto;
 	readonly keyword?: BslKeyword;
-}
+};
+export type BslCodeToken = TokenLocation & {
+	readonly kind: 'word' | 'symbol' | 'string' | 'date' | 'preprocessor' | 'annotation';
+	readonly codeIndex: number;
+};
+export type BslToken = BslCodeToken | (TokenLocation & { readonly kind: 'comment'; readonly codeIndex?: never });
 
 export type BslBody = {
 	readonly parentIndex: number | null;
@@ -28,6 +33,12 @@ export type BslBody = {
 	| { readonly kind: Exclude<BslBodyKind, 'procedure' | 'function'> }
 );
 
+export type BslCodeBody = BslBody & {
+	readonly headerStart: BslCodeToken;
+	readonly headerEnd: BslCodeToken;
+	readonly boundary: BslCodeToken;
+};
+
 export interface BslModel {
 	readonly uri: string;
 	readonly sourceVersion: string;
@@ -35,17 +46,8 @@ export interface BslModel {
 	readonly lines: readonly string[];
 	readonly nonBlankPrefix: readonly number[];
 	readonly tokens: readonly BslToken[];
-	readonly codeTokens: readonly BslToken[];
-	readonly bodies: readonly BslBody[];
+	readonly codeTokens: readonly BslCodeToken[];
+	readonly bodies: readonly BslCodeBody[];
 }
 
-export type BslModuleInfo =
-	| { readonly kind: 'common'; readonly name: string; readonly isBase: boolean }
-	| { readonly kind: 'managedApplication' | 'ordinaryApplication' | 'session' | 'form' | 'command' | 'service' | 'other' };
-
-export interface CommonModuleFlags {
-	readonly clientManagedApplication?: boolean;
-	readonly clientOrdinaryApplication?: boolean;
-	readonly server?: boolean;
-	readonly externalConnection?: boolean;
-}
+export type { BslModuleInfo, CommonModuleFlags } from '../../contracts/bslCalls';

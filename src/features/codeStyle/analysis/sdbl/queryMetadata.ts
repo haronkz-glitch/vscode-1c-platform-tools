@@ -18,7 +18,7 @@ export interface QueryMetadata {
 	loadKnownSchemas(tables: readonly (readonly string[])[], accept?: (schema: QueryTableSchema | undefined, index: number) => void): Promise<void>;
 	readonly columns: QueryColumnValues;
 	readonly directBindings: QueryDirectBindings;
-	prepareTypes?(first: QueryTypeInput, inputs: readonly QueryTypeInput[]): void;
+	prepareTypes?(first: QueryTypeInput, inputs: () => readonly QueryTypeInput[]): void;
 	readonly fieldType: (schema: QueryTableSchema | undefined, field: QueryTableField) => Promise<MetadataValueType>;
 }
 
@@ -95,9 +95,9 @@ export function createQueryMetadata(readSchema: ReadQuerySchema, checkCancellati
 	};
 	const known = readType?.known;
 	const missing = ({ field }: QueryTypeInput) => !field.valueType && !types.has(field);
-	const prepareTypes = known && ((first: QueryTypeInput, inputs: readonly QueryTypeInput[]) => {
+	const prepareTypes = known && ((first: QueryTypeInput, inputs: () => readonly QueryTypeInput[]) => {
 		checkCancellation();
-		if (missing(first)) { known(first, () => inputs.filter(missing)); }
+		if (missing(first)) { known(first, () => inputs().filter(missing)); }
 	});
 	return { schemas, loadSchema, loadKnownSchemas, fieldType, prepareTypes, columns, directBindings };
 }

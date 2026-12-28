@@ -82,7 +82,7 @@ async function setup(e: Environment, reads: CountingJava) {
 const assert = require('node:assert/strict');
 const section = 'contextAssignments';
 module.exports = {
- apiVersion: 2, id: '${consumer}', version: '1.0.0', minPlatformToolsVersion: '0.0.0',
+ apiVersion: 3, id: '${consumer}', version: '1.0.0', minPlatformToolsVersion: '0.9.40-rev19',
  title: 'Тест общих фактов', description:'Тест', documentation:'Тест', changes:'Тест',
  area:'forms', category:'reliability', defaultEnabled:true, defaultSeverity:'error',
  sourceKinds:['form'], requires:['analyzeForm'], options:{mode:{type:'string',default:'mixed'}},

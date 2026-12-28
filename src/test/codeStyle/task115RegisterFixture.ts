@@ -53,14 +53,15 @@ export async function registerFixture115(format:Format115) {
 	return {files,mov,other,prices,movSide:sidecar('AccumulationRegister','Movements'),pricesSide:sidecar('InformationRegister','Prices'),indexXml};
 }
 
-/** Seed the *normal* release cache only from the verified shipped binary, not a fabricated runtime tag/DTO. */
-export async function verifiedJar115(storage:string,jar:string){
-	const hash=createHash('sha256').update(await fs.readFile(jar)).digest('hex');
-	assert.equal(hash,'4d1ff2bb9fa8ce4190ce67b69b6c3c1f001042455655b968a7f9558e1d907981','MD_SPARROW_JAR is not the pinned v0.8.0-rev.1 release');
-	const base=path.join(storage,'md-sparrow'),tag='v0.8.0-rev.1',assetName='md-sparrow-0.8.0-rev.1-all.jar';
-	const dir=path.join(base,tag);
-	await fs.mkdir(dir,{recursive:true});
-	const assetPath=path.join(dir,assetName);
-	await fs.copyFile(jar,assetPath);
-	await fs.writeFile(path.join(base,'.jar-info.json'),JSON.stringify({tag,assetPath,assetName}));
+// Copying the JAR here can deliver a late file event during the first scan. Only the release pointer is private.
+export async function verifiedJar115(storage: string, jar: string) {
+	const assetPath = path.resolve(jar);
+	const hash = createHash('sha256').update(await fs.readFile(assetPath)).digest('hex');
+	assert.equal(hash, '4d1ff2bb9fa8ce4190ce67b69b6c3c1f001042455655b968a7f9558e1d907981',
+		'MD_SPARROW_JAR is not the pinned v0.8.0-rev.1 release');
+	const base = path.join(storage, 'md-sparrow');
+	await fs.mkdir(base, { recursive: true });
+	await fs.writeFile(path.join(base, '.jar-info.json'), JSON.stringify({
+		tag: 'v0.8.0-rev.1', assetPath, assetName: 'md-sparrow-0.8.0-rev.1-all.jar',
+	}));
 }

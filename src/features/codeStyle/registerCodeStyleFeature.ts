@@ -37,9 +37,10 @@ export function registerCodeStyleFeature(context: vscode.ExtensionContext, publi
 			restoreStarted = true;
 			let warning: string | undefined;
 			try {
-				const { errors } = await loader.restore();
+				const { errors, needsMigration } = await loader.restore();
 				if (errors.length > 0) {
 					warning = `Не удалось восстановить скрипты Code Style (${errors.length}).`;
+					if (needsMigration) { warning += ' Для замены неактивных копий загрузите актуальные скрипты API 3 с теми же ID.'; }
 				}
 			} catch {
 				warning = 'Не удалось прочитать сохранённые скрипты Code Style.';

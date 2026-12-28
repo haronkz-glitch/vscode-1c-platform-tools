@@ -4,11 +4,11 @@
 //#region Манифест
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'query-composite-reference-field-coverage',
-	version: '1.1.0',
-	minPlatformToolsVersion: '0.9.40-rev9',
-	requires: ['analyzeQuerySemantics', 'checkCancellation'],
+	version: '1.2.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['sdbl.packages', 'checkCancellation'],
 	title: 'Разыменование полей составного типа в запросах',
 	description: 'Проверяет доступность реквизита для допустимых типов составного значения и предлагает явное приведение при подтверждённом сужении.',
 	references: [{
@@ -29,12 +29,13 @@ const documentation = `Правило проверяет каждое обращ
 Замечание показывает доказанное отсутствие реквизита, неполное покрытие ссылочных типов или неприменимость доступа
 для нессылочных значений. Проверка покрытия служит внутренним критерием Code Style. NULL и Неопределено
 не входят в долю ссылочных типов. Одиночная ссылка и неподтверждённый состав не дают замечания.
+Если сведений о типах или полях недостаточно, правило отмечает неполноту проверки.
 
 Если условие уже ограничивает состав, правило может предложить ВЫРАЗИТЬ для одного оставшегося типа или ВЫБОР
 с приведением нескольких типов. Рекомендация появляется, когда исключён хотя бы один тип с доступным реквизитом.
 Сохраните исходный отбор и обработку допустимых значений. Фактический эффект зависит от запроса и плана СУБД.`;
 
-const changes = 'Версия 1.1.0. Запрашивает факты о разыменовании и отражает недостаток данных в сводке проверки.';
+const changes = '1.2.1 — правило использует sdbl.packages API 3.';
 //#endregion
 
 /**
@@ -100,19 +101,19 @@ function message(access) {
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeQuerySemantics({ facts: ['memberAccesses'] });
+	const result = await context.sdbl.packages({ include: { semantics: { facts: ['memberAccesses'] } } });
 	checkCancellation();
-	if (result.status === 'skipped' || !result.packages.length && result.model.skippedPackages.length) { return { status: 'skipped' }; }
+	if (result.status === 'skipped' || !result.packages.length && result.skippedPackages.length) { return { status: 'skipped' }; }
 	const issues = [];
 	let incomplete = false;
-	for (const { memberAccesses, memberAccessesIncomplete } of result.packages) {
+	for (const { semantics: { memberAccesses, memberAccessesIncomplete } } of result.packages) {
 		checkCancellation();
 		if (memberAccessesIncomplete) { incomplete = true; }
 		for (const access of memberAccesses) {
 			checkCancellation();
 			if (!access.narrowing.contradictory && (!access.allowedType.complete || !access.coverage.presenceComplete)) { incomplete = true; }
 			const text = message(access);
-			if (text) { issues.push({ message: text, location: { uri: result.model.uri, range: access.range } }); }
+			if (text) { issues.push({ message: text, location: { uri: result.uri, range: access.range } }); }
 		}
 	}
 	return incomplete ? { issues, unchecked: [{ code: 'query-member-access-incomplete', reason: 'Состав допустимых типов или доступность поля не подтверждены.' }] } : issues;

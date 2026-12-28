@@ -2,7 +2,7 @@ import type { BslBranchTailFact } from '../../contracts/bslFlow';
 import { methodKey, type FlowIndex } from './flowIndex';
 import { bodyIdFor, lower, rangeFor } from './localValueFacts';
 import type { FlowStatement } from './statementLayout';
-import type { BslBody } from './types';
+import type { BslCodeBody } from './types';
 
 function sameStatement(ix: FlowIndex, a: FlowStatement, b: FlowStatement, check: () => void): boolean {
 	if (a.end - a.from !== b.end - b.from) { return false; }
@@ -15,7 +15,7 @@ function sameStatement(ix: FlowIndex, a: FlowStatement, b: FlowStatement, check:
 	return true;
 }
 
-function commonTail(ix: FlowIndex, branches: readonly BslBody[], check: () => void) {
+function commonTail(ix: FlowIndex, branches: readonly BslCodeBody[], check: () => void) {
 	const entries = branches.map(branch => {
 		check();
 		return ix.byBody.get(bodyIdFor(ix, branch)) ?? [];
@@ -45,7 +45,7 @@ function commonTail(ix: FlowIndex, branches: readonly BslBody[], check: () => vo
 
 export function branchTails(ix: FlowIndex, check: () => void): BslBranchTailFact[] {
 	check();
-	const { ts, bodies, pos } = ix;
+	const { ts, bodies } = ix;
 	// Prefix counts cover nested exits and barriers without walking each subtree again.
 	const exits = new Uint32Array(ts.length + 1), barriers = new Uint32Array(ts.length + 1);
 	for (let i = 0; i < ts.length; i++) {
@@ -69,7 +69,7 @@ export function branchTails(ix: FlowIndex, check: () => void): BslBranchTailFact
 			check();
 			return branch.parentIndex !== first.parentIndex || (i > 0 && i < branches.length - 1 && branch.kind !== 'elsif');
 		})) { continue; }
-		const from = pos.get(first.headerStart)!, end = pos.get(last.boundary)! + 1;
+		const from = first.headerStart.codeIndex, end = last.boundary.codeIndex + 1;
 		if (barriers[end] !== barriers[from]) { continue; }
 		const tail = commonTail(ix, branches, check);
 		if (tail) {

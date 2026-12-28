@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { renameSync } from 'node:fs';
+import { constants, copyFileSync, linkSync, unlinkSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as vscode from 'vscode';
 
@@ -55,7 +55,22 @@ export class UserRuleStorage {
 	}
 
 	move(from: vscode.Uri, to: vscode.Uri): void {
-		renameSync(from.fsPath, to.fsPath);
+		// Обе копии в одном каталоге. Создание ссылки атомарно отказывает при занятом имени.
+		try { linkSync(from.fsPath, to.fsPath); }
+		catch (error) {
+			// Каталог профиля может находиться на диске без поддержки жёстких ссылок.
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') { throw error; }
+			copyFileSync(from.fsPath, to.fsPath, constants.COPYFILE_EXCL);
+		}
+		try { unlinkSync(from.fsPath); }
+		catch (error) {
+			try { unlinkSync(to.fsPath); }
+			catch (cleanup) {
+				throw new Error(`${String(error)} Не удалось удалить копию ${to.fsPath}: ${String(cleanup)}`, { cause: error });
+			}
+			throw error;
+		}
 	}
 
 	retire(copy: vscode.Uri): vscode.Uri {

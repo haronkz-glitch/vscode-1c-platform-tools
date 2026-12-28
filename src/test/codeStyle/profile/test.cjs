@@ -194,6 +194,15 @@ function checkDispatch() {
 	assert.deepEqual(direct.route.metadataPayloads,
 		{ sent: 3, received: 3, accepted: 1, assigned: 1, duplicateSends: 1, duplicateReceives: 1 });
 	assert.equal(direct.route.sourceRoundTrips, 1);
+	const store = dispatchAnalysis([
+		['wire.assigned', 110, 7, 1, 3, null, null, -1], ['op.ready', 120, -2],
+		request('send', 114, 1, 'data'), request('callback', 116, 1, 'data'), response('settle', 126, 1),
+		request('send', 118, 2, 'data'), request('callback', 119, 2, 'data'), response('settle', 127, 2),
+		['wire.send', 136, 7, 1, 3, null, 'result', 'store'], ['wire.sent', 137, 7, 1, 3, null, 'result', 'store'],
+		['wire.callback', 140, 7, 1, 3, null, 'result', 'store']
+	], phase);
+	assert.equal(store.route.resultData, 'Worker→Store');
+	assert.deepEqual(store.window.dataOpenMs, { '0/false': 14, '1/false': 6, '1/true': 7, '0/true': 24 });
 	assert.equal(stages['source.fixture/batch.readMetadataMembers.request.callbackBeforeReturn'].sum, 1);
 	assert.deepEqual(stages['source.request.delivery'].incomplete,
 		{ cancelled: 1, postMessageThrew: 1, missingBoundary: 1, ambiguousIdentity: 1 });

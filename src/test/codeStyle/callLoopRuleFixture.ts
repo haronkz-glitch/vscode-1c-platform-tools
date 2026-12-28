@@ -14,16 +14,16 @@ import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contr
 export const span = { start: { line: 3, character: 12 }, end: { line: 3, character: 16 } };
 export const load = (id: string): RuleDefinition => require(fixturePath('..', '..', '..', 'user-rules', id + '.js'));
 export const site = (extra: Partial<BslCallFact> = {}): BslCallFact => ({
-	key: 'call:3:12', callerMethod: 'Click', callerSide: 'client', calleeName: 'Save', calleeKind: 'formMethod',
+	key: 'call:3:12', callerMethod: 'Click', callerSide: 'client', calleeName: 'Save', callee: { kind: 'word', text: 'Save', range: span, codeIndex: 0 }, calleeKind: 'formMethod',
 	transfer: 'client-to-server-context', argumentCount: 0,
 	location: { uri: 'file:///cf/Forms/Form/Ext/Form/Module.bsl', range: span },
 	loop: { id: 1, kind: 'for', phase: 'body', keywordRange: span }, ...extra,
 });
 export async function check(rule: RuleDefinition, answer: BslCallsResult) {
 	const calls: BslCallsSelection[] = [];
-	const output = await rule.check({ checkCancellation: () => {}, analyzeBslCalls: async (q: BslCallsSelection) => {
+	const output = await rule.check({ checkCancellation: () => {}, bsl: { calls: async (q: BslCallsSelection) => {
 		calls.push(q); return answer;
-	} } as RuleContext);
+	} } } as unknown as RuleContext);
 	assert.equal(calls.length, 1, 'каждое правило делает только одну адресную выборку');
 	assert.ok(Array.isArray(output));
 	return { issues: output, selection: calls[0] };
@@ -55,7 +55,7 @@ export function moduleProjection(text: string,
 }
 
 export async function checkModule(rule: RuleDefinition, text: string, settings: Parameters<typeof moduleProjection>[1] = {}) {
-	const result = await rule.check({checkCancellation:() => {},analyzeBslCalls:moduleProjection(text,settings)} as RuleContext);
+	const result = await rule.check({checkCancellation:() => {},bsl:{calls:moduleProjection(text,settings)}} as unknown as RuleContext);
 	assert.ok(Array.isArray(result));
 	return result.map(issue=>({anchor:issue.anchor as string, source:rangeText(text,issue.location.range), message:issue.message as string}));
 }

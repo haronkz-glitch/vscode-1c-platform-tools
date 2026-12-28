@@ -1,25 +1,26 @@
 const assert = require('node:assert/strict');
 const ambiguousFieldRule = require('../../../../user-rules/query-ambiguous-field.js');
-const metadataSnapshots = new WeakMap();
+let assignment;
 
 module.exports = async function (context) {
 	if (context.settings.options.plainOnly) {
-		const plain = await context.analyzeQuerySemantics();
+		const plain = await context.sdbl.packages({ include: { semantics: { facts: [] } } });
 		assert.equal(plain.status, 'ready');
 		assert.equal(plain.metadataMode, undefined);
 		assert.equal(plain.nameResolutionVersion, undefined);
 		return [];
 	}
 	if (context.settings.options.metadata) { return enhanced(context); }
-	const result = await context.analyzeQuerySemantics();
-	assert.strictEqual(await context.analyzeQuerySemantics(), result);
+	const result = await context.sdbl.packages({ include: { semantics: { facts: [] } } });
+	assert.strictEqual(await context.sdbl.packages({ include: { semantics: { facts: [] } } }), result);
 	assert.equal(result.status, 'ready');
-	assert.equal(result.model.skippedPackages.length, 0);
+	assert.equal(result.skippedPackages.length, 0);
 	assert.equal(result.packages.length, 1);
-	const pkg = result.packages[0];
-	const [create, add, read] = pkg.package.instructions;
-	const addScope = pkg.scopes.find(scope => scope.branch === add.first);
-	const readScope = pkg.scopes.find(scope => scope.branch === read.first);
+	const pkg = result.packages[0].semantics;
+	const syntax = await context.sdbl.packages({ include: { summary: true } });
+	assert.equal(Object.hasOwn(result, 'model'), false);
+	assert.equal(Object.hasOwn(pkg, 'package'), false);
+	const [, addScope, readScope] = pkg.scopes;
 	assert.ok(addScope && readScope);
 	const before = pkg.tempTables.find(state => state.id === addScope.sources[0].tempTableStateId);
 	const [a, b] = readScope.sources;
@@ -33,7 +34,7 @@ module.exports = async function (context) {
 	assert.deepEqual(after.columns.names.map(name => name.text), ['Код']);
 	assert.equal(after.indexes.length, 1);
 	assert.equal(after.indexes[0].fields[0].segments[0].text, 'Код');
-	assert.deepEqual(after.name.range, create.target.name.range);
+	assert.deepEqual(after.name.range, syntax.packages[0].summary.tempTableNames[0].range);
 	const lines = context.settings.options.expectedText.split('\n');
 	const { start, end } = after.name.range;
 	assert.equal(lines[start.line].slice(start.character, end.character), 'ВТ');
@@ -67,11 +68,12 @@ module.exports = async function (context) {
 };
 
 async function enhanced(context) {
-	const plain = () => context.analyzeQuerySemantics();
-	const metadata = () => context.analyzeQuerySemantics({ metadata: true });
-	const syntax = await context.analyzeQueries();
+	const plain = () => context.sdbl.packages({ include: { semantics: { facts: [] } } });
+	const metadata = () => context.sdbl.packages({ include: { semantics: { metadata: true } } });
 	const metadataFirst = context.settings.options.metadataFirst;
-	const first = await (metadataFirst ? metadata() : plain());
+	const initial = metadataFirst ? await metadata() : undefined;
+	const syntax = await context.sdbl.packages({ include: { summary: true } });
+	const first = initial ?? await plain();
 	const legacy = await plain();
 	const result = await metadata();
 	assert.strictEqual(first, metadataFirst ? result : legacy);
@@ -82,15 +84,26 @@ async function enhanced(context) {
 	assert.equal(result.metadataMode, 'query-tables');
 	assert.equal(result.nameResolutionVersion, 1);
 	assert.strictEqual(await metadata(), result);
-	assert.strictEqual(result.model, syntax.model);
-	assert.strictEqual(legacy.model, syntax.model);
+	assert.strictEqual(result.packages[0].range, syntax.packages[0].range);
+	assert.strictEqual(legacy.packages[0].range, syntax.packages[0].range);
+	assert.strictEqual(legacy.packages[0].semantics.scopes[0].branch, result.packages[0].semantics.scopes[0].branch);
 	assert.notStrictEqual(legacy.packages, result.packages);
-	assert.equal(syntax.model.skippedPackages.length, 0);
+	assert.equal(syntax.skippedPackages.length, 0);
 	assert.equal(result.packages.length, 1);
-	const [pkg] = result.packages;
-	const previous = metadataSnapshots.get(syntax.model);
-	if (previous) { assert.strictEqual(previous, result); }
-	metadataSnapshots.set(syntax.model, result);
+	const pkg = result.packages[0].semantics;
+	const { phase } = context.settings.options;
+	if (phase === 'first') {
+		assignment = { syntax, result };
+	} else if (phase === 'neighbor') {
+		assert.strictEqual(syntax, assignment.syntax);
+		assert.strictEqual(result, assignment.result);
+	} else if (phase === 'next') {
+		assert.notStrictEqual(syntax, assignment.syntax);
+		assert.notStrictEqual(result, assignment.result);
+		assert.equal(result.uri, context.target.uri);
+		assignment = undefined;
+		return [];
+	}
 	const [scope] = pkg.scopes;
 	const [left, right] = scope.sources;
 	assert.notEqual(left.id, right.id);

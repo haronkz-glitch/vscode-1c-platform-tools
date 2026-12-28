@@ -1,9 +1,8 @@
 import { setImmediate } from 'node:timers/promises';
-import { createWeakCache } from '../../cache/cache';
 import { freezeSnapshot } from '../../core/freezeSnapshot';
 import { SourceDataError } from '../../core/sourceError';
 import { createQueryMetadata, type QueryMetadata, type ReadQueryFieldType } from './queryMetadata';
-import { querySyntaxNodes } from './syntax/querySyntaxNodes';
+import { querySyntaxFacts } from './syntax/querySyntaxFacts';
 import type { ReadQuerySchema } from './queryTableSchema';
 import { mergeQueryColumnTypes } from './values/queryColumnValues';
 import { resolveQuerySelect } from './resolution/resolveQuerySelect';
@@ -16,7 +15,6 @@ import type { QueryExpressionBinding, QueryMemberAccess, QuerySelectFact } from 
 import type { QueryAnalysisResult, QueryName, QueryPackage } from './syntax/types';
 
 type Cancellation = { readonly isCancellationRequested: boolean };
-const explicitTables = createWeakCache<QueryPackage, readonly (readonly string[])[]>();
 
 export function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: Cancellation,
 	readSchema: ReadQuerySchema, readType?: ReadQueryFieldType, facts?: undefined, directBindings?: QueryDirectBindings): Promise<QueryMetadataAnalysisResult>;
@@ -39,8 +37,7 @@ export async function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: 
 	const metadata = readSchema && selected.size ? createQueryMetadata(readSchema, checkCancellation, readType, directBindings) : undefined;
 	for (const queryPackage of syntax.model.packages) {
 		if (metadata) {
-			const tables = explicitTables.getOrCompute(queryPackage, () => explicitTableNames(queryPackage, checkCancellation));
-			await metadata.loadKnownSchemas(tables);
+			await metadata.loadKnownSchemas(querySyntaxFacts(queryPackage, checkCancellation).tableNames);
 		}
 		packages.push(await analyzePackage(queryPackage, checkCancellation, selected, metadata));
 	}
@@ -49,17 +46,6 @@ export async function analyzeQuerySemantics(syntax: QueryAnalysisResult, token: 
 	checkCancellation();
 	return freezeSnapshot({ status: 'ready', model: syntax.model, packages,
 		...(metadata && { metadataMode: 'query-tables' }), ...(selected.has('nameProblems') && { nameResolutionVersion: 1 }) });
-}
-
-function explicitTableNames(queryPackage: QueryPackage, checkCancellation: () => void): readonly (readonly string[])[] {
-	const names: string[][] = [];
-	for (const node of querySyntaxNodes(queryPackage)) {
-		checkCancellation();
-		if (node.kind !== 'table' && node.kind !== 'virtual-table') { continue; }
-		const name = node.name as QueryName;
-		if (name.segments.length >= 2) { names.push(name.segments.map(segment => segment.text)); }
-	}
-	return names;
 }
 
 async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () => void,
@@ -76,7 +62,7 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 	const getTempTableUpperBound = (id: number) => tempTables[id]?.rowUpperBound ?? null;
 	let sourceId = 0;
 	const nextSourceId = () => sourceId++;
-	for (const [instructionIndex, instruction] of queryPackage.instructions.entries()) {
+	for (const instruction of queryPackage.instructions) {
 		// Host получает возможность обработать отмену между инструкциями.
 		await setImmediate();
 		checkCancellation();
@@ -114,7 +100,7 @@ async function analyzePackage(queryPackage: QueryPackage, checkCancellation: () 
 			rowUpperBound: sumRowUpperBounds([current.rowUpperBound, bound]),
 		} : {
 			id,
-			createInstructionIndex: instructionIndex,
+			createInstructionIndex: instruction.instructionIndex,
 			name: target.name,
 			columns: resolved.columns,
 			indexes: instruction.index?.sets ?? [],

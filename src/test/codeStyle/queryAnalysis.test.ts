@@ -3,7 +3,9 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
 import { extractQueryLiterals } from '../../features/codeStyle/analysis/sdbl/syntax/extractQueryLiterals';
 import type { QueryPackage } from '../../features/codeStyle/analysis/sdbl/syntax/types';
-import { queryModule, rangeText } from './queryNameFixture';
+import { ready115 } from './task115QueryFixture';
+import { querySyntaxFacts } from '../../features/codeStyle/analysis/sdbl/syntax/querySyntaxFacts';
+import { queryLiteral, queryModule, rangeText } from './queryNameFixture';
 
 const token = { isCancellationRequested: false };
 const uri = 'file:///query.bsl';
@@ -13,7 +15,180 @@ async function analyze(text: string) {
 }
 
 suite('Code Style: анализ запросов', () => {
-	test('API 2: комментарии до запроса не меняют привязку диапазонов к исходному модулю', async () => {
+	const sub = '(SELECT X FROM V)';
+	const join = 'SELECT T.X FROM T JOIN U ON ';
+	const joinRanges = (pkg: QueryPackage, text: string) => querySyntaxFacts(pkg, () => {}).syntax
+		.joinConditionSubqueries.map(range => rangeText(text, range));
+
+	async function assertJoinSyntax(query: string, expected: string[]) {
+		const text = queryModule(query);
+		const result = await ready115(text);
+		assert.deepEqual(joinRanges(result.model.packages[0], text), expected, query);
+	}
+
+	async function assertNames(query: string, expected: string[], count = 1) {
+		const text = count === 1 ? queryModule(query) : query;
+		const result = await ready115(text, count);
+		const names = result.model.packages.flatMap(pkg => {
+			const facts = querySyntaxFacts(pkg, () => {}).syntax;
+			return [...facts.tempTableNames, ...facts.subqueryAliases].map(name => {
+				assert.equal(rangeText(text, name.range), name.text);
+				return name.text;
+			});
+		});
+		assert.deepEqual(names, expected, query);
+	}
+
+	test('A2: логические группы, tuple, CASE, разные JOIN', async () => {
+		const conditions = [
+			`(T.X = 1 OR NOT (T.X IN ${sub})) AND U.X > 2`,
+			`T.X NOT IN ${sub}`,
+			'T.X IN HIERARCHY (SELECT X FROM V)',
+			'(T.X, U.X) IN (SELECT X, Y FROM V)',
+			`CASE WHEN T.X IN ${sub} THEN 1 ELSE 2 END = U.X`,
+		];
+		for (const condition of conditions) {
+			const expected = condition.includes('SELECT X, Y') ? '(SELECT X, Y FROM V)' : sub;
+			await assertJoinSyntax(join + condition, [expected]);
+		}
+		await assertJoinSyntax(join + `T.X IN ${sub} AND U.X IN (SELECT X FROM W)`, [sub, '(SELECT X FROM W)']);
+		await assertJoinSyntax(join + `T.X IN ${sub} LEFT JOIN Z ON Z.X IN (SELECT X FROM W)`, [sub, '(SELECT X FROM W)']);
+	});
+
+	test('A3: разрешённые выражения и источники, но ВТ внутри ON не исключение', async () => {
+		for (const q of [
+			join + 'T.X = U.X',
+			join + 'T.X IN (1, 2)',
+			'SELECT T.X FROM T JOIN (SELECT X FROM V WHERE X IN (SELECT X FROM W)) AS U ON T.X = U.X',
+			'SELECT T.X FROM T JOIN InformationRegister.Prices.SliceLast(&Date, X IN (SELECT X FROM V)) AS U ON T.X = U.X',
+			'SELECT T.X FROM T JOIN U ON T.X = U.X JOIN Z ON U.X = Z.X',
+			'SELECT X FROM T WHERE X IN (SELECT X FROM V)',
+			'SELECT X FROM T GROUP BY X HAVING X IN (SELECT X FROM V)',
+			'SELECT CASE WHEN X IN (SELECT X FROM V) THEN 1 ELSE 2 END FROM T',
+			'SELECT X FROM T ORDER BY X IN (SELECT X FROM V)',
+			'SELECT X FROM T TOTALS BY X IN (SELECT X FROM V)',
+		]) { await assertJoinSyntax(q, []); }
+		const list = queryModule(join + 'T.X IN (&List)');
+		const result = await ready115(list);
+		assert.deepEqual(joinRanges(result.model.packages[0], list), []);
+		const instruction = result.model.packages[0].instructions[0];
+		assert.equal(instruction.kind, 'select');
+		const source = instruction.first.sources[0];
+		assert.equal(source.kind, 'join');
+		assert.equal(source.condition.kind, 'membership');
+		assert.equal(source.condition.right.kind, 'list');
+		assert.equal(source.condition.right.items[0].kind, 'parameter');
+		await assertJoinSyntax('SELECT X INTO ВТ_X FROM V; ' + join + 'T.X IN (SELECT X FROM ВТ_X)', ['(SELECT X FROM ВТ_X)']);
+	});
+
+	test('A4: границы собственного ON и shared DTO сортировки/итогов', async () => {
+		const inWhere = '(SELECT X FROM V WHERE X IN (SELECT X FROM W))';
+		const nested = `(SELECT T.X FROM T JOIN U ON T.X IN ${sub})`;
+		await assertJoinSyntax(join + 'T.X IN ' + inWhere, [inWhere]);
+		await assertJoinSyntax(join + 'T.X IN ' + nested, [nested, sub]);
+		for (const q of [
+			'SELECT X FROM Outer WHERE X IN ' + nested,
+			'SELECT X FROM ' + nested + ' AS Alias',
+			'SELECT X FROM InformationRegister.Prices.SliceLast(&Date, X IN ' + nested + ')',
+			'SELECT X FROM Outer ORDER BY X IN ' + nested,
+			'SELECT X FROM Outer TOTALS BY X IN ' + nested,
+		]) { await assertJoinSyntax(q, [sub]); }
+		const text = queryModule('SELECT X FROM Outer ORDER BY X IN ' + nested + ' TOTALS BY X IN ' + nested);
+		const result = await ready115(text);
+		const select = result.model.packages[0].instructions[0];
+		assert.equal(select.kind, 'select');
+		const [sort, totals] = select.additionalClauses;
+		const order = sort.ordering?.[0].expression;
+		const group = totals.totals?.groups[0].expression;
+		assert.ok(order?.kind === 'membership' && group?.kind === 'membership');
+		assert.strictEqual(sort.subqueries[0], order.right);
+		assert.strictEqual(totals.subqueries[0], group.right);
+		assert.deepEqual(joinRanges(result.model.packages[0], text), [sub, sub]);
+	});
+
+	test('B3: только объявления, не чтение, DROP/ADD или обычный псевдоним', async () => {
+		for (const q of [
+			'SELECT TOP 1 X ADD Wrong FROM Wrong AS Bad; DROP Wrong',
+			'ВЫБРАТЬ 1 ДОБАВИТЬ Ошибка; УНИЧТОЖИТЬ Ошибка',
+			'SELECT X AS Bad FROM Wrong AS Bad WHERE X IN (SELECT X FROM Bad)',
+			'SELECT X FROM Catalog.Items AS Bad, &Table AS Bad2, InformationRegister.Prices.SliceLast() AS Bad3',
+			'SELECT X FROM (SELECT X FROM T)',
+		]) { await assertNames(q, []); }
+		await assertNames('SELECT X FROM T WHERE X IN (SELECT X FROM (SELECT X FROM V) AS Bad)', ['Bad']);
+	});
+
+	test('B4: пакеты, UNION, вложения, shared subquery и независимые области', async () => {
+		const q = 'SELECT X INTO Bad FROM (SELECT X FROM T) AS Alias UNION ALL SELECT X FROM (SELECT X FROM U) Alias;' +
+			' DROP Bad; SELECT X FROM V UNION SELECT X FROM (SELECT X FROM X) AS Bad';
+		const text = ['Procedure Test()', 'Q = ' + queryLiteral(q) + ';',
+			'Q2 = ' + queryLiteral('SELECT X FROM V ORDER BY X IN (SELECT X FROM (SELECT X FROM T) AS Alias) ' +
+				'TOTALS BY X IN (SELECT X FROM (SELECT X FROM V) AS Alias)') + ';', 'EndProcedure'].join('\n');
+		await assertNames(text, ['Bad','Alias','Alias','Bad','Alias','Alias'], 2);
+		await assertNames('SELECT X FROM InformationRegister.Prices.SliceLast(&Date, X IN ' +
+			'(SELECT X FROM (SELECT X FROM U) AS Bad)) AS Prices', ['Bad']);
+		await assertNames('SELECT X FROM T UNION ALL SELECT X INTO Bad FROM U', ['Bad']);
+	});
+
+	test('#124: общий узел в ПО и вне ПО, глубокие группы, отмена обхода и повтор', async () => {
+		const text = queryModule(join + 'T.X IN (SELECT X FROM Catalog.Items AS T)');
+		const result = await ready115(text);
+		const original = result.model.packages[0], [select] = original.instructions;
+		assert.equal(select.kind, 'select');
+		const [source] = select.first.sources;
+		assert.equal(source.kind, 'join');
+		assert.equal(source.condition.kind, 'membership');
+		assert.equal(source.condition.right.kind, 'subquery');
+		let deep: unknown = source.condition;
+		for (let n = 0; n < 15000; n++) { deep = { kind: 'group', expression: deep }; }
+		const branch = { ...select.first, sources: [{ ...source, condition: deep }], where: source.condition } as typeof select.first;
+		const pkg = { ...original, instructions: [{ ...select, first: branch }] };
+		let checks = 0;
+		const cancelled = new Error('cancelled');
+		assert.throws(() => querySyntaxFacts(pkg, () => { if (++checks === 500) { throw cancelled; } }), cancelled);
+		const facts = querySyntaxFacts(pkg, () => {});
+		assert.equal(facts.syntax.sourceCount, 3);
+		assert.deepEqual(facts.syntax.joinConditionSubqueries, [source.condition.right.range]);
+		assert.deepEqual(facts.tableNames, [['Catalog', 'Items']]);
+		assert.strictEqual(querySyntaxFacts(pkg, () => {}), facts);
+	});
+
+	test('#124: источники и параметры выражений, 15 000 групп вокруг подзапроса', async () => {
+		const text = queryModule('SELECT &Value INTO Bad FROM (SELECT X FROM &Table AS T) AS Alias, ' +
+			'InformationRegister.Prices.SliceLast(&Date) AS Prices');
+		const result = await ready115(text);
+		const pkg = result.model.packages[0], [select] = pkg.instructions;
+		assert.equal(select.kind, 'select');
+		const [source, prices] = select.first.sources;
+		let deep: unknown = source;
+		for (let n = 0; n < 15000; n++) { deep = { kind: 'group', expression: deep }; }
+		const wrapped = { ...select, first: { ...select.first, sources: [deep, prices] } } as typeof select;
+		const facts = querySyntaxFacts({ ...pkg, instructions: [wrapped] }, () => {});
+		assert.equal(facts.syntax.sourceCount, 2);
+		assert.deepEqual(facts.tableNames, [['InformationRegister', 'Prices', 'SliceLast']]);
+		assert.deepEqual(facts.syntax.tempTableNames.map(n => n.text), ['Bad']);
+		assert.deepEqual(facts.syntax.subqueryAliases.map(n => n.text), ['Alias']);
+	});
+
+	test('Два пакета сохраняют инструкции, имя поля и пустой аргумент виртуальной таблицы', async () => {
+		const text = 'Процедура Тест()\nА = "ВЫБРАТЬ 1 КАК Код ПОМЕСТИТЬ ВТ; ВЫБРАТЬ Типы.Код ИЗ ВТ КАК Типы";\n' +
+			'Б = "ВЫБРАТЬ 1 КАК Код ПОМЕСТИТЬ ВТ2 ИЗ РегистрНакопления.Товары.Обороты(&Начало, &Конец, День, ); ВЫБРАТЬ ВТ2.Код ИЗ ВТ2";\nКонецПроцедуры';
+		const analysis = await analyze(text);
+		assert.equal(analysis.status, 'ready');
+		assert.deepEqual(analysis.model.skippedPackages, []);
+		assert.deepEqual(analysis.model.packages.map(item => item.instructions.length), [2, 2]);
+		const read = analysis.model.packages[0].instructions[1];
+		assert.equal(read.kind, 'select');
+		const field = read.first.fields[0].expression;
+		assert.equal(field.kind, 'name');
+		if (field.kind === 'name') { assert.deepEqual(field.segments.map(item => item.text), ['Типы', 'Код']); }
+		const create = analysis.model.packages[1].instructions[0];
+		assert.equal(create.kind, 'select');
+		const source = create.first.sources[0];
+		assert.equal(source.kind, 'virtual-table');
+		if (source.kind === 'virtual-table') { assert.equal(source.arguments.length, 4); assert.equal(source.arguments[3], null); }
+	});
+
+	test('API 3: комментарии до запроса не меняют привязку диапазонов к исходному модулю', async () => {
 		const text = '// SELECT 0\n'.repeat(8192) + queryModule('SELECT 42');
 		const result = await analyze(text);
 		assert.equal(result.status, 'ready');
@@ -25,7 +200,7 @@ suite('Code Style: анализ запросов', () => {
 		assert.equal(rangeText(text, range), '42');
 	});
 
-	test('API 2: длинный проход по токенам BSL уступает управление до первого литерала запроса', async () => {
+	test('API 3: длинный проход по токенам BSL уступает управление до первого литерала запроса', async () => {
 		const text = 'A = 1;\n'.repeat(1025) + queryModule('SELECT 1');
 		const bsl = analyzeBsl({ uri, version: '1', text }, token);
 		assert.equal(bsl.status, 'ready');

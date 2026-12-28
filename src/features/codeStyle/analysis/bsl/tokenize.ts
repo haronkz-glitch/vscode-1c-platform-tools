@@ -25,13 +25,15 @@ export function tokenize(lines: readonly string[], checkCancellation: () => void
 	const nonBlankPrefix = [0];
 	const lexeme = /\/\/|([\p{L}\p{M}\p{N}_]+)|\S/gu;
 	let inString = false;
+	let codeIndex = 0;
 	let previousText: string | undefined;
 
 	function emit(kind: BslToken['kind'], line: number, start: number, end: number) {
 		const text = lines[line].slice(start, end);
 		const keyword = kind === 'word' && previousText !== '.' && previousText !== '~' ? keywords.get(text.toLowerCase()) : undefined;
 		const range = { start: { line, character: start }, end: { line, character: end } };
-		tokens.push(keyword ? { kind, text, range, keyword } : { kind, text, range });
+		tokens.push(kind === 'comment' ? { kind, text, range }
+			: { kind, text, range, codeIndex: codeIndex++, ...(keyword && { keyword }) });
 		if (kind !== 'comment') { previousText = text; }
 	}
 

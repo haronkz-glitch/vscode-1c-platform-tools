@@ -3,9 +3,9 @@
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'register-key-dimension-index',
-	version: '1.0.0',
+	version: '1.1.0',
 	minPlatformToolsVersion: '0.9.40-rev19',
 	requires: ['metadata.storageStructure', 'checkCancellation'],
 	execution: 'worker',
@@ -37,7 +37,7 @@ const documentation = `Соглашение проекта, не обязате�
 где оно формирует индекс, и подтверждённый дополнительный ведущий ключ основной таблицы.
 Для РН первое измерение само по себе не формирует индекс движений. Не проверяет реальные запросы,
 планы или рабочую СУБД. При неизвестных данных отсутствие индекса не утверждается; автоматического исправления нет.`;
-const changes = 'Версия 1.0.0. Добавлена проверка проектной структуры индексов выбранных измерений регистров.';
+const changes = '1.1.0 — переход на API 3.';
 
 /** @param {string} type */
 function supportsMetadataObjectType(type) {

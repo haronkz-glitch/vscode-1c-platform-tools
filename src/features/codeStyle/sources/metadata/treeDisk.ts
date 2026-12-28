@@ -95,14 +95,18 @@ export async function readTreeDisk(environment: {
 				check();
 				await Promise.all(pending.splice(0, 32).map(async directory => {
 					const entries = await fs.readdir(directory, { withFileTypes: true });
+					const childKey = scope.walkChildren(dir, directory);
 					await Promise.all(entries.map(async entry => {
+						const key = childKey(entry.name);
+						if (key === undefined) { return; }
+						if (entry.isSymbolicLink()) {
+							throw new Error('Не удалось подтвердить состав дерева метаданных через ссылку: ' + path.join(directory, entry.name));
+						}
+						if (entry.isDirectory()) { pending.push(path.join(directory, entry.name)); return; }
+						if (!entry.isFile() || !extensions.has(path.extname(entry.name).toLowerCase())) { return; }
 						const file = path.join(directory, entry.name);
-						if (!scope.includes(dir, file)) { return; }
-						if (entry.isSymbolicLink()) { throw new Error('Не удалось подтвердить состав дерева метаданных через ссылку: ' + file); }
-						if (entry.isDirectory()) { pending.push(file); return; }
-						if (!entry.isFile() || !extensions.has(path.extname(file).toLowerCase())) { return; }
 						const version = fileStatVersion(await fs.stat(file, { bigint: true }));
-						versions?.set(keyOfPath(file), version);
+						versions?.set(key, version);
 						lines.push(path.relative(root, file).split(path.sep).join('/') + '|' + version);
 					}));
 				}));

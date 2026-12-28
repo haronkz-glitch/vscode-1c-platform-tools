@@ -4,7 +4,7 @@ import { logger } from '../../../shared/logger';
 import { knownSettingsProject, sourceRoots } from '../sources/project/projectSource';
 import { resolveSettingsProject } from '../sources/project/sourceSettings';
 import { RULE_AREAS, RULE_CATEGORIES, SEVERITIES, type RuleCategory } from '../contracts/diagnostics';
-import type { ProjectSettings, ProjectSettingsState, CheckMode, RuleSettingsChange, RuleSettingsPatch, SourceSettingsChange } from './types';
+import type { ProjectSettings, ProjectSettingsState, CheckMode, RuleSettingsChange, RuleSettingsDefinition, RuleSettingsPatch, SourceSettingsChange } from './types';
 import type { EffectiveRuleSettings, RuleDefinition } from '../contracts/rule';
 import type { ProjectRef } from '../contracts/targets';
 import { projectKeyOf, stableHash } from './identity';
@@ -22,7 +22,7 @@ function configuredRule(table: unknown, ruleId: string): unknown {
 	return entry(table, ruleId);
 }
 
-function defaultOptions(rule: RuleDefinition): NonNullable<RuleSettingsPatch['options']> {
+function defaultOptions(rule: RuleSettingsDefinition): NonNullable<RuleSettingsPatch['options']> {
 	return Object.fromEntries(Object.entries(rule.options ?? {}).map(([key, schema]) => [key, schema.default]));
 }
 
@@ -53,7 +53,7 @@ function sourceConfiguration(cfg: vscode.WorkspaceConfiguration, projectKey: str
 	return { projects, disabled };
 }
 
-function readOptions(rule: RuleDefinition, raw: unknown): NonNullable<RuleSettingsPatch['options']> {
+function readOptions(rule: RuleSettingsDefinition, raw: unknown): NonNullable<RuleSettingsPatch['options']> {
 	if (!isRecord(raw)) { throw new Error(`${rule.id}.options: ожидается объект`); }
 	return Object.fromEntries(Object.keys(raw).map(key => {
 		if (!rule.options || !Object.hasOwn(rule.options, key)) { throw new Error(`Неизвестная опция: ${rule.id}.${key}`); }
@@ -136,14 +136,17 @@ export class SettingsProvider {
 		return Object.freeze({ ...config.common, rules: Object.freeze(rules) });
 	}
 
-	private projectPatch(rule: RuleDefinition, value: unknown, optionsReader = readOptions): RuleSettingsPatch {
+	private projectPatch(rule: RuleSettingsDefinition, value: unknown, optionsReader = readOptions, inactiveId?: string): RuleSettingsPatch {
 		const id = rule.id;
 		if (!isRecord(value)) { throw new Error(`codeStyle.projectRules (${id}): ожидается объект`); }
 		const fields = members(value);
 		for (const [key, field] of Object.entries(fields)) {
 			if (key === 'options') { fields.options = optionsReader(rule, field); continue; }
-			if ((key === 'area' || key === 'category') && this.registry.originOf(id) !== 'user') {
-				throw new Error(`Нельзя изменить ${key} встроенного правила ${id}.`);
+			if (key === 'area' || key === 'category') {
+				const origin = this.registry.originOf(id);
+				if (origin === 'builtin' || origin === undefined && id !== inactiveId) {
+					throw new Error(`Нельзя изменить ${key} встроенного правила ${id}.`);
+				}
 			}
 			const valid = key === 'enabled' ? typeof field === 'boolean'
 				: key === 'severity' ? SEVERITIES.some(item => item === field)
@@ -167,7 +170,7 @@ export class SettingsProvider {
 		});
 	}
 
-	private ruleValues(rule: RuleDefinition, inherited: unknown, project: unknown, optionsReader = readOptions) {
+	private ruleValues(rule: RuleSettingsDefinition, inherited: unknown, project: unknown, optionsReader = readOptions, inactiveId?: string) {
 		if (inherited !== undefined && !isRecord(inherited)) { throw new Error(`codeStyle.rules.${rule.id}: ожидается объект`); }
 		const config = inherited ?? {};
 		const inheritedEnabled = Object.hasOwn(config, 'enabled') ? config.enabled : rule.defaultEnabled;
@@ -179,7 +182,7 @@ export class SettingsProvider {
 			throw new Error(`codeStyle.rules.${rule.id}.severity: неизвестный уровень`);
 		}
 		const inheritedOptions = Object.hasOwn(config, 'options') ? optionsReader(rule, entry(config, 'options')) : {};
-		const patch = project === undefined ? {} : this.projectPatch(rule, project, optionsReader);
+		const patch = project === undefined ? {} : this.projectPatch(rule, project, optionsReader, inactiveId);
 		return { configuredEnabled: patch.enabled ?? inheritedEnabled, area: patch.area ?? rule.area,
 			category: patch.category ?? rule.category, severity: patch.severity ?? severity as EffectiveRuleSettings['severity'],
 			options: { ...defaultOptions(rule), ...inheritedOptions, ...patch.options } };
@@ -204,7 +207,7 @@ export class SettingsProvider {
 		return this.enqueue(() => this.saveRuleSettings(root, changes));
 	}
 
-	private prepareRuleSettings(previous: RuleDefinition, next: RuleDefinition, projectRoots: readonly string[]) {
+	private prepareRuleSettings(previous: RuleSettingsDefinition, next: RuleDefinition, projectRoots: readonly string[], inactiveId?: string) {
 		const id = previous.id;
 		const folders = vscode.workspace.workspaceFolders ?? [];
 		const inheritedLayers = [
@@ -256,9 +259,9 @@ export class SettingsProvider {
 			const before = entry(row ?? {}, id);
 			beforeProjects.set(projectKey, before);
 			const inherited = inheritedFor(projectKey, false);
-			const old = this.ruleValues(previous, inherited, before, () => ({}));
+			const old = this.ruleValues(previous, inherited, before, () => ({}), inactiveId);
 			const cleaned = patchFor(before);
-			const effective = this.ruleValues(next, patchFor(inherited), cleaned);
+			const effective = this.ruleValues(next, patchFor(inherited), cleaned, readOptions, inactiveId);
 			const options = reconcile({ ...defaultOptions(previous), ...optionsFor(inherited), ...optionsFor(before) });
 			const delta = Object.fromEntries(Object.entries(options).filter(([key, value]) => effective.options[key] !== value));
 			const nextPatch = {
@@ -276,11 +279,11 @@ export class SettingsProvider {
 		return { writes, previousRuleSettings: { id, inherited: (key: string) => inheritedFor(key, true), projects: beforeProjects } };
 	}
 
-	replaceRuleSettings(previous: RuleDefinition, next: RuleDefinition, projectRoots: readonly string[],
-		commit: () => void, onCommitted: () => void, ensureCurrent?: () => void): Promise<void> {
+	replaceRuleSettings(previous: RuleSettingsDefinition, next: RuleDefinition, projectRoots: readonly string[],
+		commit: () => void, onCommitted: () => void, ensureCurrent?: () => void, inactiveId?: string): Promise<void> {
 		return this.enqueue(async () => {
 			ensureCurrent?.();
-			const { writes, previousRuleSettings } = this.prepareRuleSettings(previous, next, projectRoots);
+			const { writes, previousRuleSettings } = this.prepareRuleSettings(previous, next, projectRoots, inactiveId);
 			const { id } = previousRuleSettings;
 			this.previousRuleSettings = previousRuleSettings;
 			const attempted: typeof writes = [];
@@ -289,6 +292,7 @@ export class SettingsProvider {
 					if (!write.changes.length) { continue; }
 					attempted.push(write);
 					await write.layer.write(id, write.changes);
+					ensureCurrent?.();
 				}
 				commit();
 			} catch (error) {

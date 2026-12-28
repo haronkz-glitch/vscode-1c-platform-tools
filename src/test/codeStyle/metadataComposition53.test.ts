@@ -590,4 +590,46 @@ suite('Code Style #53: состав и связи', () => {
 		}
 		assert.deepEqual([groups(), reads.length], [0, 2]);
 	});
+
+	test('#125: выборки реквизитов делят разметку только на подтверждённой версии и в одном представлении', async () => {
+		const { provider, add, version, checks, reads } = await fixture(e);
+		const object = await add(sale, {});
+		const consumer = { metadataTarget: {} };
+		let visits = 0, changed = false;
+		const read = provider.read;
+		provider.read = async (...args) => {
+			const result = await read(...args);
+			assert.equal(result.kind, 'metadata');
+			assert.ok(result.dto);
+			return { ...result, dto: { ...result.dto, get attributes() {
+				visits++;
+				return [attribute(changed ? 'UpdatedField' : 'OriginalField')];
+			} } };
+		};
+		const names = ['OriginalField', 'UpdatedField'];
+		const project = (select: 'presence' | 'types', view?: 'local') => provider.readMetadataMembers(e.project, e.target,
+			{ ...object, view }, undefined, version, token, consumer, { select, names });
+		const presence = await project('presence');
+		assert.ok(presence.status === 'ready' && 'select' in presence && presence.select === 'presence');
+		assert.deepEqual(presence.fields.map(field => field.alternatives.map(item => item.state)), [['present'], ['absent']]);
+		const initialVisits = visits;
+		assert.ok(initialVisits > 0);
+		const types = await project('types');
+		assert.ok(types.status === 'ready' && 'select' in types && types.select === 'types');
+		assert.deepEqual(types.fields.map(field => field.alternatives.map(item => item.state)), [['present'], ['absent']]);
+		assert.equal(visits, initialVisits);
+		assert.equal(reads.length, 1);
+		assert.deepEqual(checks.filter(uri => uri === object.uri), [object.uri, object.uri]);
+		const local = await project('presence', 'local');
+		assert.ok(local.status === 'ready' && 'select' in local && local.select === 'presence');
+		assert.equal(visits, initialVisits * 2);
+		changed = true;
+		await e.write(object.targetKey + '.xml', 'descriptor version two');
+		const current = await project('presence');
+		assert.ok(current.status === 'ready' && 'select' in current && current.select === 'presence');
+		assert.deepEqual(current.fields.map(field => field.alternatives.map(item => item.state)), [['absent'], ['present']]);
+		assert.equal(visits, initialVisits * 3);
+		assert.equal(reads.length, 2);
+		assert.deepEqual(checks.filter(uri => uri === object.uri), Array(4).fill(object.uri));
+	});
 });

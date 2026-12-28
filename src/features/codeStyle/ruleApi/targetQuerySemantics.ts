@@ -142,14 +142,10 @@ export function targetQuerySemantics(token: { readonly isCancellationRequested: 
 	}
 	return async function semantics(ruleId: string, syntax: () => Promise<QueryAnalysisResult>, dependencies: Set<string>,
 		options?: QuerySemanticOptions): Promise<QuerySemanticAnalysisResult> {
-		const keys = options === undefined ? [] : Object.keys(options);
-		const full = options !== undefined && 'metadata' in options && options.metadata === true;
-		const requested = options !== undefined && 'facts' in options ? options.facts : undefined;
-		if (options !== undefined && (keys.length !== 1 || !full && (!Array.isArray(requested) ||
-			!Array.from(requested).every(name => QUERY_SEMANTIC_FACTS.includes(name))))) {
-			throw new Error('Некорректный набор фактов семантики запроса.');
+		if (options?.metadata) {
+			return collect(analyze(ruleId, syntax, 'full'), dependencies);
 		}
-		const facts = requested ? QUERY_SEMANTIC_FACTS.filter(fact => requested.includes(fact)) : [];
-		return collect(analyze(ruleId, syntax, full ? 'full' : facts.length ? facts : 'base'), dependencies);
+		const facts = QUERY_SEMANTIC_FACTS.filter(fact => options?.facts.includes(fact));
+		return collect(analyze(ruleId, syntax, facts.length ? facts : 'base'), dependencies);
 	};
 }

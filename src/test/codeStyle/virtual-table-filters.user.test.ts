@@ -1,3 +1,5 @@
+import { queryPackages } from './queryNameFixture';
+import type { QueryPackagesSelection } from '../../features/codeStyle/contracts/query';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -14,8 +16,10 @@ import { ruleCancellation } from './ruleCancellation';
 import { readVirtualTableFixture } from './virtualTableFiltersFixture';
 
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { facts: ['conditions'] }): Promise<QueryFactsAnalysisResult<'conditions'>>;
-	unwrapQueryGroups(expression: QueryExpression | null | undefined): QueryExpression | null | undefined;
+	sdbl: {
+		packages(options: QueryPackagesSelection): Promise<ReturnType<typeof queryPackages>>;
+		unwrapGroups(expression: QueryExpression | null | undefined): QueryExpression | null | undefined;
+	};
 };
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): Promise<RuleCheckResult> };
 type Expected = readonly [expression: string, action?: 'move' | 'keep' | 'choose', parameter?: string, table?: string];
@@ -55,10 +59,12 @@ suite('Code Style: пользовательское правило virtual-table
 		const methods = ruleCancellation(cancellation);
 		return {
 			...methods,
-			unwrapQueryGroups: expression => expression && unwrapGroups(expression, methods.checkCancellation),
-			async analyzeQuerySemantics(options) {
-				assert.deepEqual(options, { facts: ['conditions'] });
-				return result;
+			sdbl: {
+				unwrapGroups: expression => expression && unwrapGroups(expression, methods.checkCancellation),
+				async packages(options) {
+					assert.deepEqual(options, { include: { semantics: { facts: ['conditions'] } } });
+					return queryPackages(result, options);
+				},
 			},
 		};
 	}
@@ -104,9 +110,9 @@ suite('Code Style: пользовательское правило virtual-table
 	test('R32-02: контракт поставки и штатные настройки', () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.2.0', '0.9.40-rev9', ['analyzeQuerySemantics', 'unwrapQueryGroups', 'checkCancellation']]);
+			['1.3.1', '0.9.40-rev19', ['sdbl.packages', 'sdbl.unwrapGroups', 'checkCancellation']]);
 		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity, rule.defaultEnabled, rule.sourceKinds],
-			[2, 'virtual-table-filters', 'Перенос условий отбора в параметры виртуальных таблиц', 'queries', 'performance', 'warning', true, ['bsl']]);
+			[3, 'virtual-table-filters', 'Перенос условий отбора в параметры виртуальных таблиц', 'queries', 'performance', 'warning', true, ['bsl']]);
 		assert.equal(rule.options, undefined);
 		assert.ok(rule.references?.some(reference => reference.title.includes('657')));
 		assert.ok(rule.references?.some(reference => reference.title.includes('733')));
@@ -119,7 +125,7 @@ suite('Code Style: пользовательское правило virtual-table
 			'виртуальной таблицы «РегистрНакопления.Товары.Остатки» (псевдоним «Ост»).');
 		const failure = new Error('Ошибка чтения схемы');
 		await assert.rejects(rule.check({
-			...contextFor(semantic), analyzeQuerySemantics: async () => { throw failure; },
+			...contextFor(semantic), sdbl: { ...contextFor(semantic).sdbl, packages: async () => { throw failure; } },
 		}), error => error === failure);
 		let checks = 0;
 		await assert.rejects(rule.check(contextFor(semantic, {
@@ -136,7 +142,7 @@ suite('Code Style: пользовательское правило virtual-table
 		const [pkg] = semantic.packages;
 		const [scope] = pkg.scopes;
 		assert.ok(scope.where);
-		const where = { ...scope.where, get operands(): never { return assert.fail('Нет виртуальной таблицы'); } };
+		const where = Object.freeze({ ...scope.where, get operands(): never { return assert.fail('Нет виртуальной таблицы'); } });
 		const result = { ...semantic, packages: [{ ...pkg, scopes: [{ ...scope, where }] }] };
 		assert.deepEqual(await rule.check(contextFor(result)), []);
 	});

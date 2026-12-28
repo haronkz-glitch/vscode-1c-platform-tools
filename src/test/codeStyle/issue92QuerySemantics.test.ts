@@ -1,14 +1,19 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { analyzeQueries } from '../../features/codeStyle/analysis/sdbl/analyzeQueries';
-import { incompleteType, resolveValueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
+import { incompleteType, objectType, resolveValueType, unknownType, valueType } from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import type { QueryTableField, QueryTableSchema } from '../../features/codeStyle/analysis/sdbl/queryTableSchema';
+import { queryProjectionAliases } from '../../features/codeStyle/analysis/sdbl/syntax/queryBranchSyntax';
 import { queryReadKey } from '../../features/codeStyle/core/requests/querySourceProjection';
 import { KnownBatch } from '../../features/codeStyle/core/requests/knownBatch';
-import type { KnownBatchResult, KnownReadItem, KnownReadValue, SourceRequest } from '../../features/codeStyle/core/requests/targetData';
+import type { KnownBatchResult, KnownReadItem, KnownReadValue, SourceRequest, WorkerPair } from '../../features/codeStyle/core/requests/targetData';
 import { KnownReads } from '../../features/codeStyle/execution/knownReads';
+import { createConfigurationCache, TargetSources } from '../../features/codeStyle/execution/targetSources';
+import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { SourceDataError } from '../../features/codeStyle/core/sourceError';
+import { fileUri } from '../../features/codeStyle/sources/project/sourcePaths';
 import { targetQuerySemantics } from '../../features/codeStyle/ruleApi/targetQuerySemantics';
-import { deferred, within } from './helpers';
+import { deferred, environment, token as vscodeToken, within } from './helpers';
 import { items, partnerRef, partners, queryModule, rangeText, readSchema, scalarFixture, scalarQueryFixture, token, uri } from './queryNameFixture';
 
 suite('Code Style: #92', () => {
@@ -61,6 +66,43 @@ suite('Code Style: #92', () => {
 			// The source array is iterated once to validate the schema envelope and once to build the index.
 			assert.deepEqual(work, { indexes: 2, roots: 1 });
 		}
+	});
+
+	test('#125: разделение подготовки псевдонимов сохраняет временную таблицу в разных профилях пакета', async () => {
+		const text = queryModule('ВЫБРАТЬ 1 КАК Код ПОМЕСТИТЬ ВТ; ВЫБРАТЬ ВТ.Код КАК Результат ИЗ ВТ; УНИЧТОЖИТЬ ВТ');
+		const parsed = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		assert.equal(parsed.status, 'ready');
+		const [pkg] = parsed.model.packages;
+		assert.equal(pkg.instructions.length, 3);
+		let visits = 0;
+		const instructions = pkg.instructions.map(instruction => {
+			if (instruction.kind !== 'select') { return instruction; }
+			const fields = instruction.first.fields.map(field => {
+				const alias = field.alias;
+				assert.ok(alias);
+				return { ...field, alias: { range: alias.range, get text() {
+					if (new Error().stack?.includes('at queryProjectionAliases (')) { visits++; }
+					return alias.text;
+				} } };
+			});
+			return { ...instruction, first: { ...instruction.first, fields } };
+		});
+		const snap = { ...parsed, model: { ...parsed.model, packages: [{ ...pkg, instructions }] } };
+		const evaluate = scalarQueryFixture(token, async () => assert.fail('Временная таблица не требует данных источника'));
+		for (const fact of [undefined, 'nameProblems', 'memberAccesses', 'conditions'] as const) {
+			const dependencies = new Set<string>();
+			const result = await evaluate(fact ?? 'base', async () => snap, dependencies, fact ? { facts: [fact] } : undefined);
+			assert.equal(result.status, 'ready');
+			assert.deepEqual(result.packages[0].tempTables.map(table => [table.name.text, table.columns.names[0].text]), [['ВТ', 'Код']]);
+			assert.deepEqual([...dependencies], []);
+		}
+		for (const instruction of instructions) {
+			if (instruction.kind !== 'select') { continue; }
+			let checks = 0;
+			queryProjectionAliases(instruction.first, () => { checks++; });
+			assert.equal(checks, 1);
+		}
+		assert.equal(visits, 2);
 	});
 
 	test('type batch preserves positions, skipped values and technical errors, and rejects malformed responses', async () => {
@@ -252,6 +294,79 @@ suite('Code Style: #92', () => {
 		} finally {
 			gate.resolve();
 			await within(Promise.allSettled(operations));
+		}
+	});
+
+	test('#125: известные типы ветвей составного значения начинают чтение вместе, отказ сохраняет порядок потребления', async () => {
+		const e = await environment();
+		const release = deferred<void>(), firstStarted = deferred<void>(), secondReady = deferred<void>();
+		let pending: Promise<unknown> | undefined;
+		try {
+			const files = await Promise.all(['items.xml', 'partners.xml', 'value.xml', 'first.xml', 'second.xml']
+				.map(async name => fileUri(await e.write(name))));
+			const [itemsUri, partnersUri, valueUri, firstUri, secondUri] = files;
+			const owner = (table: string, uri: string) => ({ kind: 'Catalog', name: table.split('.')[1], fullName: table,
+				displayName: table, sourceKey: e.target.sourceKey, targetKey: table, uri });
+			const owners = [owner(items, itemsUri), owner(partners, partnersUri)];
+			const mixed = valueType(undefined, owners.map(object => objectType('reference', object)), [unknownType]);
+			const scalar = await resolveValueType({ types: ['xs:string'] });
+			const providerCalls: string[] = [], messages: SourceRequest[] = [];
+			const host = new TargetSources(e.project, e.target, {
+				async readQueryTable(_project, _target, names, version) {
+					const schema = await readSchema(names);
+					assert.ok(schema);
+					const owner = owners.find(owner => owner.fullName === schema.name);
+					assert.ok(owner);
+					await version(owner.uri);
+					return { ...schema, owner };
+				},
+				async readQueryFieldType(_project, _target, schema, field, version) {
+					providerCalls.push(`${schema.name}:${field.name}`);
+					if (field.name === 'СмешаннаяСсылка') {
+						await version(valueUri);
+						return { status: 'ready', type: mixed, complete: false, incomplete: unknownType };
+					}
+					if (schema.name === items) {
+						await version(firstUri);
+						firstStarted.resolve();
+						await release.promise;
+						throw new SourceDataError('staleSource', 'Версия первой позиции изменилась');
+					}
+					await version(secondUri);
+					secondReady.resolve();
+					return { status: 'ready', type: scalar, complete: true };
+				},
+			}, () => 0, createConfigurationCache());
+			const evaluate = targetQuerySemantics(token, (id, request) => {
+				if (request.kind === 'readQueryType' || request.kind === 'readKnownBatch' && request.items[0].kind === 'readQueryType') {
+					messages.push(request);
+				}
+				return host.request(request, vscodeToken, vscodeToken, id);
+			});
+			const text = queryModule(`SELECT Н.СмешаннаяСсылка.Код FROM ${items} AS Н, ${partners} AS К`);
+			const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+			const reads = new Set<string>();
+			const result = evaluate('members', async () => syntax, reads, { facts: ['memberAccesses'] });
+			pending = assert.rejects(result, { code: 'staleSource', message: 'Версия первой позиции изменилась' });
+			void pending.catch(() => {});
+			await within(Promise.all([firstStarted.promise, secondReady.promise]));
+			const root = { kind: 'readQueryType', table: items, field: 'СмешаннаяСсылка' } as const;
+			const first = { ...root, field: 'Код' }, second = { ...first, table: partners };
+			assert.deepEqual(messages, [root, { kind: 'readKnownBatch', items: [first, second] }]);
+			assert.deepEqual(providerCalls, [root, first, second].map(({ table, field }) => `${table}:${field}`));
+			release.resolve();
+			await within(pending);
+			assert.ok(reads.has(queryReadKey(first)));
+			assert.ok(!reads.has(queryReadKey(second)));
+			const pair: WorkerPair = { ruleId: 'members', definitionRevision: 1, settingsRevision: '1', status: 'error',
+				issues: [], sourceVersion: '1', usedInputs: [], usedRelatedUris: [], usedQueryReads: [...reads] };
+			const retry = host.retryInputs(pair).map(input => input.uri);
+			assert.ok(retry.includes(canonicalFileUri(firstUri)));
+			assert.ok(!retry.includes(canonicalFileUri(secondUri)));
+		} finally {
+			release.resolve();
+			await Promise.allSettled(pending ? [pending] : []);
+			await e.cleanup();
 		}
 	});
 });

@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { PLATFORM_TOOLS_VERSION } from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
+import { RuleSettingsLayer } from '../../features/codeStyle/core/ruleSettingsLayers';
 import { runTarget } from '../../features/codeStyle/execution/targetRunner';
 import type { TargetData } from '../../features/codeStyle/core/requests/targetData';
 import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
@@ -18,7 +19,9 @@ import { setWorkspaceTrustProbe } from '../../shared/workspaceTrust';
 import { cleanupTestWorkspace, createTestWorkspace } from '../fixtures/helpers/testWorkspace';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { deferred, effective, environment, finishCleanups, rule, token } from './helpers';
+import { deferred, effective, environment, finishCleanups, rule, token, within } from './helpers';
+import { globalSettings } from './workspaceFixture';
+import { projectKeyOf } from '../../features/codeStyle/core/identity';
 import { loadSubject } from './loadSubject';
 
 const nativeRequire = createRequire(__filename);
@@ -31,6 +34,7 @@ suite('Code Style: загрузчик пользовательских скри�
 	let service: CodeStyleService;
 	let storage: UserRuleStorage;
 	let loader: UserRuleLoader;
+	let saved: ReturnType<typeof globalSettings> | undefined;
 	const start = () => {
 		const context = createMockExtensionContext(root, root);
 		service = new CodeStyleService(context, new WorkerPool(fixturePath('../../../out/codeStyle/worker.js')));
@@ -44,11 +48,321 @@ suite('Code Style: загрузчик пользовательских скри�
 	};
 	setup(async () => {
 		root = await createTestWorkspace({ template: 'empty-project' });
+		saved = undefined;
 		start();
 	});
 	teardown(async function () {
 		await finishCleanups([], [() => loader.dispose(), () => service.dispose(),
-			() => setWorkspaceTrustProbe(), () => cleanupTestWorkspace(root)], this.currentTest?.err);
+			() => saved?.restore(), () => setWorkspaceTrustProbe(), () => cleanupTestWorkspace(root)], this.currentTest?.err);
+	});
+
+	const oldScript = (id: string) => script(id) + 'module.exports.apiVersion = 2;';
+
+	for (const mode of ['cancel', 'candidate', 'old-changed', 'pending-changed', 'publish', 'register', 'during-write', 'busy-backup']) {
+		test('#124: отмена замены v2 и повторный импорт, ' + mode, async () => {
+			const dir = storage.directory.fsPath, id = 'obsolete';
+			// Строка настроек принадлежит закрытому проекту, открытые проекты здесь не участвуют.
+			service['events'].projectsForRuleUpdate = async () => [];
+			const old = path.join(dir, 'old.cjs'), backup = old + '.replacing';
+			const legacy = oldScript(id) + 'module.exports.options = { obsolete: { type: "boolean", default: true } };';
+			const keys = ['codeStyle.rules', 'codeStyle.projectRules'];
+			const inherited = { [id]: { enabled: false, severity: 'error' } };
+			const projects = { [projectKeyOf(root)]: { [id]: { severity: 'hint', options: { obsolete: false } } } };
+			const cleaned = { [projectKeyOf(root)]: { [id]: { severity: 'hint', options: {} } } };
+			saved = globalSettings(keys);
+			await saved.write(keys[0], inherited);
+			await saved.write(keys[1], projects);
+			const persisted = () => keys.map(key => vscode.workspace.getConfiguration('1c-platform-tools').inspect(key)?.globalValue);
+			assert.deepEqual(persisted(), [inherited, projects]);
+			await fs.mkdir(dir, { recursive: true });
+			await fs.writeFile(old, legacy);
+			const restored = await loader.restore();
+			assert.equal(restored.loaded, 0);
+			assert.equal(restored.needsMigration, true);
+			assert.equal(restored.errors.length, 1);
+			assert.match(restored.errors[0], /old\.cjs.*obsolete.*apiVersion.*3.*2.*API 3.*ID/);
+			assert.equal(nativeRequire.cache[nativeRequire.resolve(old)], undefined);
+			const next = script(id) + 'module.exports.version = "2.1.0";';
+			const source = await write(next);
+			const registry = service['rules'], add = registry.addUserRules;
+			const writeSettings = RuleSettingsLayer.prototype.write;
+			const written = deferred<void>(), resume = deferred<void>();
+			const changes: string[] = [], rechecks: string[] = [];
+			const sub = service.onDidChangeRules(event => changes.push(event.kind));
+			const recheck = service['recheckUserRule'];
+			let occupied: string | undefined, pendingId: string | undefined;
+			if (mode === 'busy-backup') { await fs.writeFile(backup, 'occupied'); }
+			try {
+				service['recheckUserRule'] = ruleId => { rechecks.push(ruleId); };
+				if (mode === 'register') {
+					registry.addUserRules = (definitions, bindings) => {
+						assert.deepEqual(definitions.map(rule => rule.id), [id]);
+						assert.deepEqual(persisted(), [inherited, cleaned]);
+						assert.equal(syncFs.readFileSync(backup, 'utf8'), legacy);
+						assert.equal(syncFs.readFileSync(bindings!.get(id)!.path, 'utf8'), next);
+						throw new Error('register failed');
+					};
+				}
+				if (mode === 'during-write') {
+					RuleSettingsLayer.prototype.write = async function (ruleId, changes, rollback) {
+						await writeSettings.call(this, ruleId, changes, rollback);
+						if (!rollback && ruleId === id) { written.resolve(); await resume.promise; }
+					};
+				}
+				if (mode === 'candidate') {
+					await assert.rejects(loader.importScript(await write(oldScript(id), 'bad.js'),
+						async () => assert.fail('Невалидный кандидат дошёл до подтверждения')), /apiVersion.*3.*2/);
+				} else {
+					const result = loader.importScript(source, async info => {
+						assert.deepEqual(info, { ruleId: id, title: 'Тест загрузчика', previousVersion: '1.0.0',
+							version: '2.1.0', inactive: true });
+						if (mode === 'old-changed') { await fs.appendFile(old, '//changed'); }
+						if (mode === 'pending-changed' || mode === 'publish' || mode === 'during-write' || mode === 'register') {
+							const pending = (await fs.readdir(dir)).filter(name => name.endsWith('.pending.cjs'));
+							assert.equal(pending.length, 1);
+							const file = vscode.Uri.file(path.join(dir, pending[0]));
+							pendingId = nativeRequire.resolve(file.fsPath);
+							assert.ok(nativeRequire.cache[pendingId]);
+							if (mode === 'pending-changed') { await fs.appendFile(file.fsPath, '//changed'); }
+							if (mode === 'publish') {
+								occupied = storage.activeUri(file).fsPath;
+								await fs.writeFile(occupied, 'concurrent', { flag: 'wx' });
+							}
+						}
+						return mode !== 'cancel';
+					});
+					if (mode === 'cancel') { assert.deepEqual(await result, { status: 'cancelled' }); }
+					else if (mode === 'during-write') {
+						const rejected = assert.rejects(result, /изменился во время импорта/);
+						const errors: unknown[] = [];
+						try {
+							await within(Promise.race([written.promise, rejected]));
+							assert.deepEqual(persisted(), [inherited, cleaned]);
+							assert.ok(pendingId);
+							await fs.appendFile(pendingId, '//changed');
+						} catch (error) { errors.push(error); }
+						finally { resume.resolve(); await finishCleanups(errors, [() => rejected]); }
+					}
+					else {
+						await assert.rejects(result, mode === 'register' ? /register failed/ :
+							mode === 'busy-backup' || mode === 'publish' ? /EEXIST/ : mode === 'old-changed' ? /уже изменилось/ : /изменился во время импорта/);
+					}
+				}
+			} finally {
+				resume.resolve();
+				RuleSettingsLayer.prototype.write = writeSettings;
+				registry.addUserRules = add;
+				service['recheckUserRule'] = recheck;
+				sub.dispose();
+			}
+			assert.deepEqual(changes, []);
+			assert.deepEqual(rechecks, []);
+			assert.equal(service['ruleUpdates'].size, 0);
+			if (pendingId) { assert.equal(nativeRequire.cache[pendingId], undefined); }
+			assert.equal(await fs.readFile(old, 'utf8'), legacy + (mode === 'old-changed' ? '//changed' : ''));
+			assert.equal(await fs.readFile(source.fsPath, 'utf8'), next);
+			assert.equal(service['rules'].get(id), undefined);
+			assert.deepEqual(persisted(), [inherited, projects]);
+			if (mode === 'publish') {
+				assert.ok(occupied);
+				assert.equal(await fs.readFile(occupied, 'utf8'), 'concurrent');
+				await fs.unlink(occupied);
+			}
+			if (mode === 'busy-backup') {
+				assert.equal(await fs.readFile(backup, 'utf8'), 'occupied');
+				await fs.unlink(backup);
+			}
+			assert.deepEqual(await fs.readdir(dir), ['old.cjs']);
+			if (mode === 'old-changed') { await fs.writeFile(old, legacy); }
+			assert.equal((await loader.importScript(source, async () => true)).status, 'updated');
+			assert.equal(service['rules'].get(id)?.version, '2.1.0');
+			const settings = service.getSettings(root)?.rules[id];
+			assert.deepEqual([settings?.configuredEnabled, settings?.severity, settings?.options], [false, 'hint', {}]);
+			assert.equal(await fs.readFile(backup, 'utf8'), legacy);
+			const files = await storage.list();
+			assert.equal(files.length, 1);
+			assert.equal(await fs.readFile(files[0].fsPath, 'utf8'), next);
+		});
+	}
+
+	test('#124: конкурирующая установка v3 не перезаписывается после подтверждения', async () => {
+		const id = 'obsolete', dir = storage.directory.fsPath;
+		await fs.mkdir(dir, { recursive: true });
+		await fs.writeFile(path.join(dir, 'old.cjs'), oldScript(id));
+		const candidate = await write(script(id)), other = script(id, 'Concurrent');
+		await assert.rejects(loader.importScript(candidate, async () => {
+			assert.equal((await loader.importScript(await write(other, 'other.js'), async () => true)).status, 'updated');
+			return true;
+		}), /уже изменилось/);
+		const files = await storage.list();
+		assert.equal(files.length, 1);
+		assert.equal((await fs.readdir(dir)).length, 2);
+		assert.equal(await fs.readFile(files[0].fsPath, 'utf8'), other);
+		assert.equal(service['rules'].get(id)?.title, 'Concurrent');
+	});
+
+	test('#126: только установленная v3 из #124 заменяется с сохранением настроек прежней схемы', async () => {
+		const id = 'old-layout', neighbor = 'compatible', dir = storage.directory.fsPath;
+		const marker = path.join(root, 'old-check'), old = path.join(dir, 'layout.cjs');
+		const legacy = script(id) + `
+			module.exports.minPlatformToolsVersion = '0.9.40-rev23';
+			module.exports.requires = ['read', 'analyzeBslLayout'];
+			module.exports.options = {
+				limit: { type: 'number', default: 5, integer: true },
+				remove: { type: 'boolean', default: true },
+				mode: { type: 'enum', default: 'a', choices: ['a', 'b'] }
+			};
+			module.exports.check = () => require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected');`;
+		const candidate = script(id) + `
+			module.exports.requires = ['bsl.bodies'];
+			module.exports.version = '2.0.0';
+			module.exports.options = {
+				limit: { type: 'number', default: 10, integer: true },
+				mode: { type: 'enum', default: 'c', choices: ['a', 'c'] }
+			};
+			module.exports.check = async ctx => { await ctx.bsl.bodies(); return []; };`;
+		const key = 'codeStyle.projectRules', disabled = projectKeyOf(root), closed = projectKeyOf(path.join(root, 'closed'));
+		const classification = { area: 'forms', category: 'reliability', severity: 'error' };
+		const adjacent = { enabled: true, severity: 'hint' };
+		saved = globalSettings([key]);
+		await saved.write(key, {
+			[disabled]: { [id]: { ...classification, enabled: false, options: { limit: 9, remove: false, mode: 'b' } }, [neighbor]: adjacent },
+			[closed]: { [id]: { options: { limit: 8, remove: true } } },
+		});
+		await fs.mkdir(dir, { recursive: true });
+		await fs.writeFile(old, legacy);
+		await fs.writeFile(path.join(dir, 'compatible.cjs'), script(neighbor) + "module.exports.requires = ['read'];");
+		const restored = await loader.restore();
+		assert.equal(restored.loaded, 1);
+		assert.equal(restored.needsMigration, true);
+		assert.equal(restored.errors.length, 1);
+		assert.match(restored.errors[0], /layout\.cjs.*old-layout.*requires.*analyzeBslLayout.*API 3.*ID/);
+		assert.equal(service['rules'].get(id), undefined);
+		assert.equal(service['rules'].get(neighbor)?.minPlatformToolsVersion, '0.9.40-rev19');
+		assert.equal(nativeRequire.cache[nativeRequire.resolve(old)], undefined);
+		const refuse = async () => assert.fail('Не запрашивать замену для несовместимого кандидата');
+		await assert.rejects(loader.importScript(await write(legacy), refuse), /minPlatformToolsVersion.*rev23/);
+		await assert.rejects(loader.importScript(await write(legacy.replace('rev23', 'rev19')), refuse), /requires.*analyzeBslLayout/);
+		const active = await environment();
+		const events = service['events'], projects = events.projectsForRuleUpdate;
+		const modes = service['modes'], scan = modes.scan;
+		const scanned = deferred<void>(), requests: unknown[] = [], updates: unknown[] = [];
+		const sub = service.onDidChangeRules(event => updates.push([event.kind, event.ruleIds, loader['inactive'].has(id),
+			loader['installed'].has(id), service['rules'].bindingOf(id)?.kind]));
+		try {
+			events.projectsForRuleUpdate = async () => [{ ...active.project, key: disabled, root }, active.project];
+			modes.scan = async scope => {
+				requests.push([scope.projectRoot, scope.ruleIds]);
+				if (scope.projectRoot === active.root) { scanned.resolve(); }
+				return service['scheduler'].cancelled(scope);
+			};
+			const prompts: unknown[] = [];
+			const source = await write(candidate);
+			const result = await loader.importScript(source, async info => { prompts.push(info); return true; });
+			assert.deepEqual(prompts, [{ ruleId: id, title: 'Тест загрузчика', previousVersion: '1.0.0', version: '2.0.0', inactive: true }]);
+			assert.equal(result.status, 'updated');
+			await within(scanned.promise);
+			assert.deepEqual(requests, [[active.root, [id]]]);
+			assert.deepEqual(updates, [['updated', [id], false, true, 'module']]);
+			assert.deepEqual(service['rules'].get(id)?.requires, ['bsl.bodies']);
+			assert.deepEqual(service.getSettings(active.root)?.rules[id].options, { limit: 5, mode: 'a' });
+			const settings = service.getSettings(root)!.rules[id];
+			assert.deepEqual([settings.configuredEnabled, settings.enabled, settings.options], [false, false, { limit: 9, mode: 'c' }]);
+			assert.deepEqual([settings.area, settings.category, settings.severity], ['forms', 'reliability', 'error']);
+			assert.equal(service.getSettings(root)?.rules[neighbor].severity, 'hint');
+			assert.deepEqual(service.getSettings(path.join(root, 'closed'))?.rules[id].options, { limit: 8, mode: 'a' });
+			assert.deepEqual(service.getSettings(path.join(root, 'new'))?.rules[id].options, { limit: 10, mode: 'c' });
+			assert.equal(await fs.readFile(old + '.replacing', 'utf8'), legacy);
+			assert.equal(await fs.readFile(source.fsPath, 'utf8'), candidate);
+			await assert.rejects(fs.stat(marker), { code: 'ENOENT' });
+		} finally {
+			sub.dispose();
+			events.projectsForRuleUpdate = projects;
+			modes.scan = scan;
+			await active.cleanup();
+		}
+	});
+
+	test('#126: геттер в прежней схеме блокирует добавление по распознанному ID', async () => {
+		const dir = storage.directory.fsPath, id = 'broken-options', marker = path.join(root, 'getter');
+		const legacy = oldScript(id) + `
+			module.exports.options = { limit: { type: 'number', get default() {
+				require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected'); return 5;
+			} } };`;
+		await fs.mkdir(dir, { recursive: true });
+		const file = path.join(dir, 'broken.cjs');
+		await fs.writeFile(file, legacy);
+		await fs.writeFile(path.join(dir, 'other.cjs'), script('neighbor'));
+		const restored = await loader.restore();
+		const reason = /broken\.cjs.*broken-options.*options\.limit\.default/;
+		assert.equal(restored.loaded, 1);
+		assert.equal(restored.errors.length, 1);
+		assert.match(restored.errors[0], reason);
+		const events: string[] = [], before = await fs.readdir(dir);
+		const sub = service.onDidChangeRules(event => events.push(event.kind));
+		try {
+			await assert.rejects(loader.importScript(await write(script(id)), async () => assert.fail('Нельзя согласовать схему')), reason);
+			assert.deepEqual(events, []);
+			assert.deepEqual(await fs.readdir(dir), before);
+			assert.equal(await fs.readFile(file, 'utf8'), legacy);
+			assert.equal(service['rules'].get(id), undefined);
+			assert.equal(service['rules'].bindingOf('neighbor')?.kind, 'module');
+			await assert.rejects(fs.stat(marker), { code: 'ENOENT' });
+		} finally { sub.dispose(); }
+	});
+
+	test('#126: повреждённая или неизвестная v3 не получает подтверждение замены #124', async () => {
+		const dir = storage.directory.fsPath, marker = path.join(root, 'getter');
+		const trap = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected');`;
+		const cases: [string, string, RegExp][] = [
+			['mixed', "r.requires.push('bsl.bodies');", /requires.*analyzeBslLayout/],
+			['unknown', "r.requires.push('readRoleRights');", /requires.*readRoleRights/],
+			['future', "r.minPlatformToolsVersion = '0.9.40-rev24';", /minPlatformToolsVersion.*rev24/],
+			['duplicate', "r.requires.push('analyzeBslLayout');", /requires.*повторяется/],
+			['sparse', 'r.requires.length++;', /requires\[1\]/],
+			['element', `Object.defineProperty(r.requires, '0', {get() { ${trap} return 'analyzeBslLayout'; }});`, /requires\[0\]/],
+			['list', `Object.defineProperty(r, 'requires', {get() { ${trap} return ['analyzeBslLayout']; }});`, /requires/],
+			['minimum', `Object.defineProperty(r, 'minPlatformToolsVersion', {get() { ${trap} return '0.9.40-rev19'; }});`, /minPlatformToolsVersion/],
+		];
+		await fs.mkdir(dir, { recursive: true });
+		for (const [id, change] of cases) {
+			await fs.writeFile(path.join(dir, id + '.cjs'), script(id) +
+				"const r = module.exports; r.requires = ['analyzeBslLayout'];" + change);
+		}
+		const restored = await loader.restore();
+		assert.equal(restored.loaded, 0);
+		assert.equal(restored.needsMigration, undefined);
+		assert.equal(restored.errors.length, cases.length);
+		for (const [id, , reason] of cases) {
+			const errors = restored.errors.filter(message => message.includes(path.join(dir, id + '.cjs')));
+			assert.equal(errors.length, 1, id);
+			assert.match(errors[0], reason);
+			const result = await loader.importScript(await write(script(id)), async () => assert.fail('Не предлагать замену ' + id));
+			assert.equal(result.status, 'added', id);
+		}
+		await assert.rejects(fs.stat(marker), { code: 'ENOENT' });
+	});
+
+	test('#124: старый встроенный ID, повреждённые экспорты и свежий импорт v2 не создают замену', async () => {
+		const builtin = service.listRules().find(item => item.origin === 'builtin')!.id;
+		const dir = storage.directory.fsPath;
+		await fs.mkdir(dir, { recursive: true });
+		const cases = [oldScript(builtin), oldScript('wrapped') + 'module.exports.rule = {};',
+			oldScript('invalid') + 'delete module.exports.check;', oldScript('unknown') + 'module.exports.apiVersion = 4;'];
+		for (const [i, body] of cases.entries()) { await fs.writeFile(path.join(dir, i + '.cjs'), body); }
+		const result = await loader.restore();
+		assert.equal(result.loaded, 0);
+		assert.equal(result.needsMigration, undefined);
+		assert.equal(result.errors.length, cases.length);
+		assert.equal(result.errors.filter(reason => reason.includes(builtin) && reason.includes('встроенное')).length, 1);
+		await assert.rejects(loader.importScript(await write(script(builtin))), /встроенное/);
+		await assert.rejects(loader.importScript(await write(oldScript('fresh'))), /apiVersion.*3.*2/);
+		assert.equal((await fs.readdir(dir)).length, cases.length);
+		for (const id of ['fresh', 'invalid', 'unknown', 'wrapped']) {
+			const loaded = await loader.importScript(await write(script(id)), async () => assert.fail('Unexpected replacement of ' + id));
+			assert.equal(loaded.status, 'added');
+		}
+		for (const [i, body] of cases.entries()) { assert.equal(await fs.readFile(path.join(dir, i + '.cjs'), 'utf8'), body); }
 	});
 
 	test('ID-047: отклоняет старую копию и восстанавливает пять правил без дублирования и сброса настроек', async () => {
@@ -131,10 +445,10 @@ suite('Code Style: загрузчик пользовательских скри�
 		const cases: [string, RegExp][] = [
 			['const =', /SyntaxError/], ['throw new Error("test-error")', /test-error/],
 			['throw Symbol("script-error")', /Symbol\(script-error\)/],
-			['module.exports = []', /apiVersion/], ['module.exports = { apiVersion: 2 }', /\bid\b/],
+			['module.exports = []', /apiVersion/], ['module.exports = { apiVersion: 3 }', /\bid\b/],
 			[script('promise-export') + 'module.exports = Object.assign(Promise.resolve(), module.exports);', /apiVersion/],
-			['module.exports = { apiVersion: 1, rule: [] }', /apiVersion.*2.*1/],
-			[script() + 'module.exports = { apiVersion: 1, rule: module.exports };', /apiVersion.*2.*1/],
+			['module.exports = { apiVersion: 1, rule: [] }', /apiVersion.*3.*1/],
+			[script() + 'module.exports = { apiVersion: 1, rule: module.exports };', /apiVersion.*3.*1/],
 			[script() + 'module.exports.requires = ["read", "read"];', /requires.*read/],
 			[script() + 'module.exports.requires = [, "read"];', /requires/],
 			[script() + 'module.exports.requires = ["unknown", "constructor", "toString", "__proto__"];',
@@ -327,25 +641,32 @@ suite('Code Style: загрузчик пользовательских скри�
 		assert.equal((await storage.list()).length, 3);
 	});
 
-	test('ID-039-02-0002: при восстановлении дубликатов ID имя файла и версия не определяют победителя', async () => {
-		const dir = storage.directory.fsPath;
-		await fs.mkdir(dir, { recursive: true });
-		await fs.writeFile(path.join(dir, 'a.cjs'), script('duplicate'));
-		await fs.writeFile(path.join(dir, 'b.cjs'), script('duplicate') + 'module.exports.version = "2.0.0";');
-		await fs.writeFile(path.join(dir, 'c.cjs'), script('neighbor'));
-		const result = await loader.restore();
-		assert.equal(result.loaded, 1);
-		assert.match(result.errors.join('\n'), /duplicate/);
-		assert.equal(service['rules'].get('duplicate'), undefined);
-		assert.ok(service['rules'].get('neighbor'));
-		for (const name of ['a.cjs', 'b.cjs']) {
-			assert.equal(nativeRequire.cache[nativeRequire.resolve(path.join(dir, name))], undefined);
-		}
-		const before = await fs.readdir(dir);
-		await assert.rejects(loader.importScript(await write(script('duplicate'))), /Найдено несколько копий/);
-		assert.equal(service['rules'].get('duplicate'), undefined);
-		assert.deepEqual(await fs.readdir(dir), before);
-	});
+	for (const versions of [[3, 3], [2, 3], [2, 2]]) {
+		test('ID-039-02-0002: при восстановлении дубликатов ID имя файла и версия не определяют победителя, ' + versions, async () => {
+			const dir = storage.directory.fsPath;
+			await fs.mkdir(dir, { recursive: true });
+			const sources = versions.map((version, i) => script('duplicate') +
+				`module.exports.apiVersion = ${version}; module.exports.version = "${i + 1}.0.0";`);
+			for (const [i, name] of ['a.cjs', 'b.cjs'].entries()) { await fs.writeFile(path.join(dir, name), sources[i]); }
+			await fs.writeFile(path.join(dir, 'c.cjs'), script('neighbor'));
+			const result = await loader.restore();
+			assert.equal(result.loaded, 1);
+			assert.equal(result.errors.length, 2);
+			for (const error of result.errors) { assert.match(error, /duplicate.*Оставьте одну.*a\.cjs.*b\.cjs/); }
+			assert.equal(service['rules'].get('duplicate'), undefined);
+			assert.ok(service['rules'].get('neighbor'));
+			for (const name of ['a.cjs', 'b.cjs']) {
+				assert.equal(nativeRequire.cache[nativeRequire.resolve(path.join(dir, name))], undefined);
+			}
+			const before = await fs.readdir(dir);
+			await assert.rejects(loader.importScript(await write(script('duplicate'))), /Найдено несколько копий/);
+			assert.equal(service['rules'].get('duplicate'), undefined);
+			assert.deepEqual(await fs.readdir(dir), before);
+			for (const [i, name] of ['a.cjs', 'b.cjs'].entries()) {
+				assert.equal(await fs.readFile(path.join(dir, name), 'utf8'), sources[i]);
+			}
+		});
+	}
 
 	test('В Restricted Mode сохранённый и выбранный модули не выполняются до выдачи доверия', async () => {
 		const dir = storage.directory.fsPath;

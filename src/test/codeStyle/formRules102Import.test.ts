@@ -26,7 +26,7 @@ function runtime(release: string) {
 }
 const ids = ['form-data-by-value-to-server','form-dynamic-list-ref'] as const;
 suite('Task 102 A6: независимый импорт реальных пользовательских JS и допуск в Compute',()=>{
-	for (const release of ['0.9.40-rev17','0.9.40-rev18']) {
+	for (const release of ['0.9.40-rev18','0.9.40-rev19']) {
 		test(release+': штатное хранилище, реестр и вызов WorkerRules', async function () {
 			this.timeout(60000);
 			const impl = await runtime(release);
@@ -47,7 +47,7 @@ suite('Task 102 A6: независимый импорт реальных пол�
 						assert.ok(ids.every(n=>!registry.get(n)));
 						const source=vscode.Uri.file(fixturePath('..','..','..','user-rules',id+'.js'));
 						const original=await fs.readFile(source.fsPath);
-						if(release==='0.9.40-rev17'){
+						if(release==='0.9.40-rev18'){
 							await assert.rejects(loader.importScript(source),/minPlatformToolsVersion/);
 							assert.throws(()=>worker.load({kind:'module',id,path:source.fsPath,fingerprint:modules.fingerprint(source.fsPath),definitionRevision:1}),/minPlatformToolsVersion/);
 							assert.deepEqual(await storage.list(),[]); assert.deepEqual(ids.map(n=>registry.get(n)),[undefined,undefined]);
@@ -60,10 +60,10 @@ suite('Task 102 A6: независимый импорт реальных пол�
 						assert.equal(registry.get(id)?.area,'forms'); assert.ok(!registry.get(ids.find(n=>n!==id)!));
 						assert.equal(files.length,1); assert.equal(binding.path,files[0].fsPath);
 						assert.equal(binding.fingerprint,modules.fingerprint(source.fsPath));
-						assert.equal(registry.get(id)?.minPlatformToolsVersion,'0.9.40-rev18');
+						assert.equal(registry.get(id)?.minPlatformToolsVersion,'0.9.40-rev19');
 						assert.deepEqual(registry.get(id)?.sourceKinds,['form']);
 						const rule=worker.load(binding);
-						assert.equal(rule.minPlatformToolsVersion,'0.9.40-rev18');
+						assert.equal(rule.minPlatformToolsVersion,'0.9.40-rev19');
 						assert.deepEqual(rule.sourceKinds,['form']);
 						assert.equal(rule.id,id); assert.equal(rule.execution,'worker');
 						const targetUri=vscode.Uri.file(path.join(e.dir,'Form.xml')).toString();

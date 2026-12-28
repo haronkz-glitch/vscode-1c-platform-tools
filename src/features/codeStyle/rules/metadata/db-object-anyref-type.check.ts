@@ -4,7 +4,7 @@ import type { RuleIssue } from '../../contracts/diagnostics';
 import { readStoredFields, supportsStoredFields, supportsStoredObjectType } from './stored-field-types';
 
 export const dbObjectAnyRefTypeRule: RuleDefinition = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'db-object-anyref-type',
 	version: '1.2.0',
 	minPlatformToolsVersion: PLATFORM_TOOLS_VERSION,

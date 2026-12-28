@@ -111,15 +111,15 @@ class QueryAdapter {
 		const packageNode = elements.length === 1 && elements[0].type === 'query_package' ? elements[0] : undefined;
 		const statements = packageNode ? children(packageNode) : elements;
 		if (!statements.length) { throw unsupported; }
-		return { range: this.literal.range, instructions: statements.map(node => this.instruction(node)) };
+		return { range: this.literal.range, instructions: statements.map((node, i) => this.instruction(node, i)) };
 	}
 
-	private instruction(node: Node): QueryInstruction {
+	private instruction(node: Node, instructionIndex: number): QueryInstruction {
 		this.checkCancellation();
 		if (node.type === 'destroy_statement') {
-			return { kind: 'destroy', range: this.range(node), name: this.identifier(field(node, 'name')) };
+			return { instructionIndex, kind: 'destroy', range: this.range(node), name: this.identifier(field(node, 'name')) };
 		}
-		if (node.type === 'query') { return this.select(node); }
+		if (node.type === 'query') { return { instructionIndex, ...this.select(node) }; }
 		throw unsupported;
 	}
 

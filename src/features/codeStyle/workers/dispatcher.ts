@@ -6,7 +6,7 @@ import type { ExecuteTarget } from '../core/requests/targetData';
 import type { DispatchedAssignment, DispatchMessage, DispatchReply, Entry, FinishedAssignment, ScanPlan } from './dispatcherProtocol';
 import type { HostMessage, WorkerIdentity } from './workerProtocol';
 
-import { allowed, OPEN, UPDATING, ISSUED, type Operation as DataOperation, type ProjectScope, type Payload } from './dataProtocol';
+import { allowed, OPEN, UPDATING, ISSUED, type DispatcherData, type Operation as DataOperation, type ProjectScope, type Payload } from './dataProtocol';
 
 const host = parentPort!;
 const reply = (message: DispatchReply) => host.postMessage(message);
@@ -50,6 +50,7 @@ const issued = new Map<number, DispatchedAssignment & { context: DataOperation; 
 let nextBsl = 0, nextTask = 0;
 const store = new StoreLink();
 let generation = 0;
+let data: MessagePort | undefined;
 
 function release(operationId: number) {
 	issued.delete(operationId);
@@ -152,6 +153,7 @@ function join(op: Operation) {
 }
 
 function connect(port: MessagePort) {
+	data = port;
 	port.on('message', (msg: Payload | DispatchedAssignment & { type: 'authorize' }) => {
 		const { operationId } = msg;
 		if (msg.type === 'authorize') {
@@ -160,7 +162,7 @@ function connect(port: MessagePort) {
 				item.generation === msg.generation && item.context.target.sourceKind === 'bsl' ? item.context : undefined;
 			const scope = context && item?.scope;
 			const initial = scope && !scope.sent ? { ...scope.facts, project: item!.project } : undefined;
-			port.postMessage({ type: 'authorization', operationId, context, initial });
+			port.postMessage({ type: 'authorization', operationId, context, initial } satisfies DispatcherData);
 			if (scope) { scope.sent = true; }
 			return;
 		}
@@ -197,6 +199,9 @@ function dispatch() {
 					indices.push(index);
 					return true;
 				});
+				if (task.target.sourceKind === 'form' && rules.length !== task.rules.length) {
+					data?.postMessage({ type: 'formReaders', operationId, ids: rules.map(rule => rule.id) } satisfies DispatcherData);
+				}
 				if (!rules.length || Atomics.load(state, 0)) {
 					reply({ type: 'reject', operationId });
 					continue;

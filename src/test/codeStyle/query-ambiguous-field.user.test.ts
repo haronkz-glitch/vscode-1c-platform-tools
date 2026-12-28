@@ -1,3 +1,5 @@
+import { queryPackages } from './queryNameFixture';
+import type { QueryPackagesSelection } from '../../features/codeStyle/contracts/query';
 import * as assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -8,17 +10,19 @@ import { analyzeModule, analyzeNames, conflicts, balance, items, pairedSources, 
 import { ruleCancellation } from './ruleCancellation';
 
 type Context = ReturnType<typeof ruleCancellation> & {
-	analyzeQuerySemantics(options: { facts: ['nameProblems'] }): Promise<QueryMetadataAnalysisResult>;
+	sdbl: {
+		packages(options: QueryPackagesSelection): Promise<ReturnType<typeof queryPackages>>;
+	};
 };
 type Rule = Omit<RuleDefinition, 'check'> & { check(context: Context): ReturnType<RuleDefinition['check']> };
 
 const rule = createRequire(__filename)(path.resolve(__dirname, '../../..', 'user-rules', 'query-ambiguous-field.js')) as Rule;
 
 function contextFor(result: QueryMetadataAnalysisResult): Context {
-	return { ...ruleCancellation(token), analyzeQuerySemantics: async options => {
-		assert.deepEqual(options, { facts: ['nameProblems'] });
-		return result;
-	} };
+	return { ...ruleCancellation(token), sdbl: { packages: async options => {
+		assert.deepEqual(options, { include: { semantics: { facts: ['nameProblems'] } } });
+		return queryPackages(result, options);
+	} } };
 }
 
 suite('Code Style: пользовательское правило query-ambiguous-field', () => {
@@ -123,10 +127,10 @@ suite('Code Style: пользовательское правило query-ambiguo
 	test('R35 S14: метаданные правила, готовые и пропущенные результаты, отмена', async () => {
 		validateRule(rule);
 		assert.deepEqual([rule.version, rule.minPlatformToolsVersion, rule.requires],
-			['1.2.0', '0.9.40-rev9', ['analyzeQuerySemantics', 'checkCancellation']]);
+			['1.3.1', '0.9.40-rev19', ['sdbl.packages', 'checkCancellation']]);
 		assert.deepEqual([rule.apiVersion, rule.id, rule.title, rule.area, rule.category, rule.defaultSeverity,
 			rule.defaultEnabled, rule.sourceKinds, rule.options],
-		[2, 'query-ambiguous-field', 'Неоднозначное поле в запросе', 'queries', 'reliability', 'error', true, ['bsl'], undefined]);
+		[3, 'query-ambiguous-field', 'Неоднозначное поле в запросе', 'queries', 'reliability', 'error', true, ['bsl'], undefined]);
 		const ready = await analyzeModule(queryModule('ВЫБРАТЬ 1 КАК Результат'));
 		assert.equal(ready.status, 'ready');
 		assert.deepEqual(await rule.check(contextFor(ready)), []);
@@ -139,16 +143,16 @@ suite('Code Style: пользовательское правило query-ambiguo
 		assert.deepEqual(await rule.check(contextFor(skipped)), { status: 'skipped' });
 		const failure = new Error('Ошибка чтения схемы');
 		await assert.rejects(async () => rule.check({
-			...ruleCancellation(token), analyzeQuerySemantics: async () => { throw failure; },
+			...ruleCancellation(token), sdbl: { packages: async () => { throw failure; } },
 		}), error => error === failure);
 		await assert.rejects(async () => rule.check({
 			...ruleCancellation({ isCancellationRequested: true }),
-			analyzeQuerySemantics: async () => assert.fail('API вызван после отмены'),
+			sdbl: { packages: async () => assert.fail('API вызван после отмены') },
 		}), { code: 'cancelled' });
 		let cancelled = false;
 		await assert.rejects(async () => rule.check({
 			...ruleCancellation({ get isCancellationRequested() { return cancelled; } }),
-			analyzeQuerySemantics: async () => { cancelled = true; return ready; },
+			sdbl: { packages: async options => { cancelled = true; return queryPackages(ready, options); } },
 		}), { code: 'cancelled' });
 	});
 });

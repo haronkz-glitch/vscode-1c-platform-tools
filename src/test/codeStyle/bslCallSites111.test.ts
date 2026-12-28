@@ -1,5 +1,6 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { callSyntax } from '../../features/codeStyle/analysis/bsl/callSyntax';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
 import { emptyBslCallsSelection, normalizeBslCallsSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
 import { projectBslCalls } from '../../features/codeStyle/ruleApi/targetBslCalls';
@@ -7,6 +8,31 @@ import type { MetadataApi } from '../../features/codeStyle/contracts/metadata';
 
 const analyze = (...lines: string[]) => analyzeBsl({ uri: 'file:///Ext/Module.bsl', version: 'test', text: lines.join('\n') }, { isCancellationRequested: false });
 suite('Code Style: нейтральные места вызовов BSL (#111)', () => {
+	test('#124: вызовы в модуле формы, локальное затенение и разные маски препроцессора', () => {
+		const result = analyze('New UserMessage; // Message()', 'X.Lib.Method(); Lib.Method();',
+			'&AtClient', 'Async Procedure Run()', '#If ThickClientManagedApplication Then', 'Message();',
+			'#ElsIf ExternalConnection Then', 'Message();', '#Else', 'Message();', '#EndIf', 'EndProcedure',
+			'Procedure Message()', 'EndProcedure');
+		assert.equal(result.status, 'ready');
+		const index = callSyntax(result.model, { kind: 'form' }, () => {});
+		const [constructor] = index.byName.get('usermessage')!;
+		assert.deepEqual([constructor.index, constructor.kind, constructor.caller, constructor.possibleSides],
+			[1, 'constructor', undefined, ['server']]);
+		assert.deepEqual(index.byName.get('method')?.map(site => [site.kind, site.receiverName]),
+			[['qualified', undefined], ['qualified', 'Lib']]);
+		const calls = index.byName.get('message')!;
+		assert.deepEqual(calls.map(site => [site.location.range.start.line, site.branchContexts, site.possibleSides]), [
+			[5, ['managedClient', 'server'], ['client']], [7, ['externalConnection'], []],
+			[9, ['managedClient', 'ordinaryClient', 'server'], ['client']],
+		]);
+		for (const site of calls) {
+			assert.deepEqual(site.caller, { name: 'Run', kind: 'procedure' });
+			assert.deepEqual(site.annotationContexts, ['managedClient', 'ordinaryClient']);
+			assert.equal(site.hasLocalDeclaration, true);
+			assert.strictEqual(result.model.codeTokens[site.index].range, site.location.range);
+		}
+	});
+
 	test('A1/A3: ближайшая повторяемая часть, диапазон имени, пустые слоты и строковый литерал', () => {
 		const model = analyze('Procedure Run()', 'For Each X In Headers() Do', '  While More() Do',
 			'    Try', '      For Each Y In Items() Do', '        If Yes Then Lib.Work(, X, "a""b", "a" + "b"); EndIf;',

@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 
 module.exports = {
-	id: 'test-issue53-incoming', version: '1.0.0', apiVersion: 2, minPlatformToolsVersion: '0.9.40-rev9',
+	id: 'test-issue53-incoming', version: '1.0.0', apiVersion: 3, minPlatformToolsVersion: '0.9.40-rev19',
 	title: 'Входящие связи', description: 'Контрольный потребитель', documentation: 'Тест', changes: 'Тест',
 	area: 'rights', category: 'security', defaultEnabled: true, defaultSeverity: 'warning',
 	sourceKinds: ['metadata'], requires: ['metadata.relations'],

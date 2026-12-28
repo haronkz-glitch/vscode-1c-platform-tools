@@ -70,7 +70,7 @@ export async function verifyCallLoopImports(moveFolder: MoveFolder,
 	const jar = process.env.MD_SPARROW_JAR;
 	const {files,formFile,serviceFile,formText} = loopFixture(format,!!jar);
 	await withWorkspaceImport({files, moveFolder}, async ({current, root, pool, importScripts, start, scan}) => {
-		if (format === 'designer') { await verifyMissingCapability('analyzeBslCalls', [client, server]); }
+		if (format === 'designer') { await verifyMissingCapability('bsl.calls', [client, server]); }
 		await importScripts([client, server, legacy]);
 		await start(); assert.ok(pool.data);
 		for (const selected of format === 'designer' ? [[client], [server], [client, server, legacy]] : [[client, server, legacy]]) {

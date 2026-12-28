@@ -1,3 +1,9 @@
+import * as assert from 'node:assert/strict';
+import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { memberAccessIndex } from '../../features/codeStyle/analysis/bsl/memberAccesses';
+import { normalizeBslMemberAccessesSelection } from '../../features/codeStyle/ruleApi/bslFlowSelection';
+import { computeMemberAccesses, projectMemberAccesses } from '../../features/codeStyle/ruleApi/targetBslFlow';
+import type { RuleContext, RuleDefinition } from '../../features/codeStyle/contracts/rule';
 import * as vscode from 'vscode';
 import { CodeStyleEngine, type WorkerExecution } from '../../features/codeStyle/execution/engine';
 import { runTarget } from '../../features/codeStyle/execution/targetRunner';
@@ -33,4 +39,25 @@ export function callbackEngine(engine = new CodeStyleEngine(), run = runTarget) 
 		return check(...args);
 	};
 	return engine;
+}
+
+// The callback fixture has no Compute thread. Use its actual member projection for #25 only.
+export function localMemberAnalysis(ctx: RuleContext): RuleContext['bsl']['memberAccesses'] {
+	return async options => {
+		const selection = normalizeBslMemberAccessesSelection(options);
+		const { text, uri, version } = await ctx.read();
+		assert.equal(typeof text, 'string');
+		const bsl = analyzeBsl({ text: text!, uri, version }, ctx.cancellation);
+		if (bsl.status === 'skipped') { return bsl; }
+		const facts = await computeMemberAccesses(memberAccessIndex(bsl.model, ctx.checkCancellation),
+			ctx.bsl.moduleInfo(), ctx.metadata, ctx.checkCancellation);
+		return projectMemberAccesses(facts, selection, ctx.checkCancellation);
+	};
+}
+
+export function localMemberRule(rule: RuleDefinition): RuleDefinition {
+	return { ...rule, check: ctx => rule.check({ ...ctx, bsl: { ...ctx.bsl, memberAccesses: options => {
+		assert.deepEqual(options, { filter: { access: ['read'] } });
+		return localMemberAnalysis(ctx)(options);
+	} } }) };
 }

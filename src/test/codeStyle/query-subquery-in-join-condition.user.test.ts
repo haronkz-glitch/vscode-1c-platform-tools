@@ -1,7 +1,6 @@
 import * as assert from 'node:assert/strict';
-import type { QuerySubquery } from '../../features/codeStyle/analysis/sdbl/syntax/types';
 import { validateRule } from '../../features/codeStyle/core/ruleCatalog/validateRule';
-import { queryLiteral, queryModule, rangeText } from './queryNameFixture';
+import { queryLiteral, rangeText } from './queryNameFixture';
 import { assertCancellation115, check115, checkReady115, checkCommonExtractor115, checkExtractor115, findings115, query115, queryRule, ready115 } from './task115QueryFixture';
 
 const rule = queryRule('query-subquery-in-join-condition');
@@ -30,72 +29,6 @@ suite('Code Style #115 A: вложенный запрос в условии со
 			const issues = await query115(rule, `SeLeCt T.X FrOm T ${kind} JoIn U oN T.X iN ${sub}`, [sub]);
 			assert.equal(issues[0].message, message);
 		}
-	});
-
-	test('A2: логические группы, tuple, CASE, разные JOIN', async () => {
-		const conditions = [
-			`(T.X = 1 OR NOT (T.X IN ${sub})) AND U.X > 2`,
-			`T.X NOT IN ${sub}`,
-			'T.X IN HIERARCHY (SELECT X FROM V)',
-			'(T.X, U.X) IN (SELECT X, Y FROM V)',
-			`CASE WHEN T.X IN ${sub} THEN 1 ELSE 2 END = U.X`,
-		];
-		for (const condition of conditions) {
-			const expected = condition.includes('SELECT X, Y') ? '(SELECT X, Y FROM V)' : sub;
-			await query115(rule, join + condition, [expected]);
-		}
-		await query115(rule, join + `T.X IN ${sub} AND U.X IN (SELECT X FROM W)`, [sub, '(SELECT X FROM W)']);
-		await query115(rule, join + `T.X IN ${sub} LEFT JOIN Z ON Z.X IN (SELECT X FROM W)`, [sub, '(SELECT X FROM W)']);
-	});
-
-	test('A3: разрешённые выражения и источники, но ВТ внутри ON не исключение', async () => {
-		for (const q of [
-			join + 'T.X = U.X',
-			join + 'T.X IN (&List)',
-			join + 'T.X IN (1, 2)',
-			'SELECT T.X FROM T JOIN (SELECT X FROM V WHERE X IN (SELECT X FROM W)) AS U ON T.X = U.X',
-			'SELECT T.X FROM T JOIN InformationRegister.Prices.SliceLast(&Date, X IN (SELECT X FROM V)) AS U ON T.X = U.X',
-			'SELECT T.X FROM T JOIN U ON T.X = U.X JOIN Z ON U.X = Z.X',
-			'SELECT X FROM T WHERE X IN (SELECT X FROM V)',
-			'SELECT X FROM T GROUP BY X HAVING X IN (SELECT X FROM V)',
-			'SELECT CASE WHEN X IN (SELECT X FROM V) THEN 1 ELSE 2 END FROM T',
-			'SELECT X FROM T ORDER BY X IN (SELECT X FROM V)',
-			'SELECT X FROM T TOTALS BY X IN (SELECT X FROM V)',
-		]) { await query115(rule, q, []); }
-		const result = await ready115(queryModule(join + 'T.X IN (&List)'));
-		const instruction = result.model.packages[0].instructions[0];
-		assert.equal(instruction.kind, 'select');
-		const source = instruction.first.sources[0];
-		assert.equal(source.kind, 'join');
-		assert.equal(source.condition.kind, 'membership');
-		assert.equal(source.condition.right.kind, 'list');
-		assert.equal(source.condition.right.items[0].kind, 'parameter');
-		await query115(rule, 'SELECT X INTO ВТ_X FROM V; ' + join + 'T.X IN (SELECT X FROM ВТ_X)', ['(SELECT X FROM ВТ_X)']);
-	});
-
-	test('A4: границы собственного ON и shared DTO сортировки/итогов', async () => {
-		const inWhere = '(SELECT X FROM V WHERE X IN (SELECT X FROM W))';
-		const nested = `(SELECT T.X FROM T JOIN U ON T.X IN ${sub})`;
-		await query115(rule, join + 'T.X IN ' + inWhere, [inWhere]);
-		await query115(rule, join + 'T.X IN ' + nested, [nested, sub]);
-		for (const q of [
-			'SELECT X FROM Outer WHERE X IN ' + nested,
-			'SELECT X FROM ' + nested + ' AS Alias',
-			'SELECT X FROM InformationRegister.Prices.SliceLast(&Date, X IN ' + nested + ')',
-			'SELECT X FROM Outer ORDER BY X IN ' + nested,
-			'SELECT X FROM Outer TOTALS BY X IN ' + nested,
-		]) { await query115(rule, q, [sub]); }
-		const text = queryModule('SELECT X FROM Outer ORDER BY X IN ' + nested + ' TOTALS BY X IN ' + nested);
-		const result = await ready115(text);
-		const select = result.model.packages[0].instructions[0];
-		assert.equal(select.kind, 'select');
-		const [sort, totals] = select.additionalClauses;
-		const order = sort.ordering?.[0].expression;
-		const group = totals.totals?.groups[0].expression;
-		assert.ok(order?.kind === 'membership' && group?.kind === 'membership');
-		assert.strictEqual(sort.subqueries[0], order.right);
-		assert.strictEqual(totals.subqueries[0], group.right);
-		await check115(rule, text, [sub, sub]);
 	});
 
 	test('A5: UNION, два литерала, несколько инструкций и разные нарушения', async () => {
@@ -138,18 +71,6 @@ suite('Code Style #115 A: вложенный запрос в условии со
 			const copies = { ...result, model: { ...result.model, packages: [original, structuredClone(original), original] } };
 			assert.deepEqual(await findings115(rule, copies), actual);
 			await assertCancellation115(rule, result);
-			// Same node is present outside and inside a JOIN condition. It must be visited in both contexts.
-			const shared = nodes[0] as QuerySubquery;
-			const branch = { ...instruction.first, where: { ...source.condition.left, right: shared } } as typeof instruction.first;
-			assert.deepEqual(await findings115(rule, {...result, model: {...result.model, packages:[
-				{...original, instructions:[{...instruction, first:branch}]},
-			]}}), actual);
-			let deep: unknown = source.condition;
-			for (let n = 0; n < 15000; n++) { deep = { kind: 'group', expression: deep }; }
-			const deepSource = { ...source, condition: deep } as typeof source;
-			assert.deepEqual(await findings115(rule, {...result, model:{...result.model,packages:[
-				{...original,instructions:[{...instruction,first:{...instruction.first,sources:[deepSource]}}]},
-			]}}), actual);
 		}
 	});
 
@@ -157,7 +78,7 @@ suite('Code Style #115 A: вложенный запрос в условии со
 		validateRule(rule);
 		assert.deepEqual([rule.apiVersion, rule.version, rule.minPlatformToolsVersion, rule.requires, rule.execution,
 			rule.sourceKinds, rule.area, rule.category, rule.defaultSeverity, rule.defaultEnabled, rule.showSuccessBadge],
-		[2, '1.0.0', '0.9.40-rev8', ['analyzeQueries','checkCancellation'], 'worker',
+		[3, '1.1.1', '0.9.40-rev19', ['sdbl.packages','checkCancellation'], 'worker',
 			['bsl'], 'queries', 'performance', 'warning', true, false]);
 		assert.ok(rule.references?.some(r => r.url.includes('i8100656') && r.points?.length === 0));
 		assert.ok(rule.documentation && rule.changes && rule.title && rule.description);

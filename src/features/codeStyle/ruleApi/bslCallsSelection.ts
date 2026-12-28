@@ -1,5 +1,6 @@
-import type { BslCallFilter, BslCallsSelection } from '../contracts/bslCalls';
-import { objectMap } from '../analysis/forms/selection';
+import type { BslCallFilter, BslCallsSelection, BslCallSitesSelection } from '../contracts/bslCalls';
+import { names, object } from './bslSelection';
+import { normalizeCallsFlow } from './bslFlowSelection';
 
 const enums: Partial<Record<keyof BslCallFilter, readonly string[]>> = {
 	callerSides: ['client', 'server', 'both', 'unknown'], loopKinds: ['for', 'while'],
@@ -8,32 +9,27 @@ const enums: Partial<Record<keyof BslCallFilter, readonly string[]>> = {
 };
 const bad = (): never => { throw new TypeError('Недопустимый отбор сведений о вызовах BSL.'); };
 const nonempty = (x: unknown): x is string => typeof x === 'string' && x.trim().length > 0;
-function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
-	if (!objectMap(value) || Reflect.ownKeys(value).some(k => typeof k !== 'string' || !keys.includes(k))) { return bad(); }
-	return value;
+export function normalizeBslCallSitesSelection(value: unknown = {}): BslCallSitesSelection {
+	const x = object(value, ['filter']);
+	if (!('filter' in x)) { return {}; }
+	const filter = object(x.filter, ['calleeNames'], true);
+	return { filter: { calleeNames: names(filter.calleeNames) } };
 }
-function names(value: unknown, options?: readonly string[]): string[] {
-	if (!Array.isArray(value)) { return bad(); }
-	const result = new Map<string, string>();
-	for (const s of value) {
-		if (!nonempty(s) || (options && !options.includes(s))) { return bad(); }
-		if (!result.has(s.toLowerCase())) { result.set(s.toLowerCase(), s); }
-	}
-	return [...result.values()];
-}
+
 export function normalizeBslCallsSelection(value: unknown): BslCallsSelection {
-	const x = object(value, ['resolve', 'filter', 'argumentIndexes', 'providerExports', 'includeSimpleConditionalExports']);
+	const x = object(value, ['resolve', 'filter', 'argumentIndexes', 'providerExports', 'includeSimpleConditionalExports', 'flow']);
 	if (!Object.hasOwn(x, 'resolve') || (x.resolve !== 'none' && x.resolve !== 'direct')) { return bad(); }
 	const withGuard = Object.hasOwn(x, 'includeSimpleConditionalExports');
 	if (withGuard && (x.resolve !== 'direct' || x.includeSimpleConditionalExports !== true)) { return bad(); }
 	let filter: BslCallFilter | undefined;
 	if (Object.hasOwn(x, 'filter')) {
-		const f = object(x.filter, ['callerMethods', 'calleeNames', 'receiverNames', ...Object.keys(enums)]);
+		const f = object(x.filter, ['callerMethods', 'calleeNames', 'receiverNames', ...Object.keys(enums)], true);
 		if (x.resolve === 'none' && (Object.hasOwn(f, 'transfers') || Object.hasOwn(f, 'calleeKinds'))) { return bad(); }
 		filter = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, names(v, enums[k as keyof BslCallFilter])]));
 	}
-	let argumentIndexes: number[] | undefined;
-	if (Object.hasOwn(x, 'argumentIndexes')) {
+	let argumentIndexes: BslCallsSelection['argumentIndexes'];
+	if (x.argumentIndexes === 'all') { argumentIndexes = 'all'; }
+	else if (Object.hasOwn(x, 'argumentIndexes')) {
 		if (!Array.isArray(x.argumentIndexes) || [...x.argumentIndexes].some(i => !Number.isSafeInteger(i) || i < 0)) { return bad(); }
 		argumentIndexes = [...new Set<number>(x.argumentIndexes)];
 	}
@@ -50,11 +46,12 @@ export function normalizeBslCallsSelection(value: unknown): BslCallsSelection {
 		}
 		providerExports = [...grouped.values()].map(p => ({ receiverName: p.receiverName, methodNames: [...p.methods.values()] }));
 	}
-	return { resolve: x.resolve, ...(withGuard && { includeSimpleConditionalExports: true }), ...(filter && { filter }), ...(argumentIndexes && { argumentIndexes }), ...(providerExports && { providerExports }) };
+	if ('flow' in x && x.resolve !== 'direct') { return bad(); }
+	return { resolve: x.resolve, ...(withGuard && { includeSimpleConditionalExports: true }),
+		...(filter && { filter }), ...(argumentIndexes && { argumentIndexes }), ...(providerExports && { providerExports }),
+		...('flow' in x && { flow: normalizeCallsFlow(x.flow, argumentIndexes) }) } as BslCallsSelection;
 }
 // Only the AND filters limit sites; empty optional projections suppress fields, not the call itself.
 export function emptyBslCallsSelection(selection: BslCallsSelection): boolean {
 	return Object.values(selection.filter ?? {}).some((values: readonly string[]) => values.length === 0);
 }
-
-export { object as flowObject, names as flowNames };

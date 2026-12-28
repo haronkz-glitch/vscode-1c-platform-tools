@@ -1,10 +1,11 @@
 import type { BslLayoutBlock, CommentRun } from '../../contracts/bslLayout';
 import type { PositionDto, RangeDto } from '../../contracts/diagnostics';
-import type { BslBody, BslModel, BslToken } from './types';
+import type { BslBody, BslCodeBody, BslModel, BslToken } from './types';
 
 type Run = Omit<CommentRun, 'placement'>;
 interface BodyFacts {
-	readonly body: BslBody;
+	readonly body: BslCodeBody;
+	readonly id: number;
 	ordinaryCount: number;
 	ordinal: number;
 	hasDirectConditionalBoundary: boolean;
@@ -36,14 +37,13 @@ function ambiguousStart(tokens: readonly BslToken[], first: number, i: number): 
 
 /** Index physical groups between code tokens. Blank lines separate runs, never join them. */
 function indexTokens(model: BslModel, check: () => void) {
-	const index = new Map<BslToken, number>(), before = new Map<BslToken, Run>(), following = new Map<BslToken, Run>();
+	const before = new Map<BslToken, Run>(), following = new Map<BslToken, Run>();
 	const inline = new Map<number, { after: BslToken; run: Run }>();
 	let previous: BslToken | undefined, group: Run | undefined, otherComment = false;
 	for (const token of model.tokens) {
 		check();
 		const { range } = token, line = range.start.line;
 		if (token.kind !== 'comment') {
-			index.set(token, index.size);
 			if (group) {
 				if (group.range.end.line + 1 === line) { before.set(token, group); }
 				if (previous && !otherComment) { following.set(previous, group); }
@@ -62,30 +62,33 @@ function indexTokens(model: BslModel, check: () => void) {
 			group = { range, lineCount: 1, hasText };
 		}
 	}
-	return { index, before, following, inline };
+	return { before, following, inline };
 }
 
 function candidate(out: CommentRun[], run: Run | undefined, placement: CommentRun['placement']): void {
 	if (run) { out.push({ ...run, placement }); }
 }
 
+export function methodKey(body: BslBody): string {
+	const { line, character } = body.headerStart.range.start;
+	return 'method:' + line + ':' + character;
+}
+
 /** A lexical segment belongs to exactly one immediate body. Uncertain boundaries invalidate its whole method. */
 export function buildStatementLayout(model: BslModel, check: () => void) {
 	check();
 	const { codeTokens: ts, bodies } = model, comments = indexTokens(model, check);
-	const bodyIds = new Map(bodies.map((b,i) => [b,i]));
 	const valid = new Set<string>();
 	const unsafe = new Set<string>(), jumps = new Set<string>();
 	const starts = new Map<number,number>();
-	const opens = new Map<BslToken, BslBody>();
+	const opens = new Map<number, number>();
 	const statements: Statement[] = [], controls: BodyFacts[] = [];
-	for (const body of bodies) { check(); opens.set(body.headerStart, body); }
+	for (const [id, body] of bodies.entries()) { check(); opens.set(body.headerStart.codeIndex, id); }
 
-	function scanMethod(method: BslBody): boolean {
-		const { line,character } = method.headerStart.range.start;
-		const methodKey = 'method:'+line+':'+character;
-		const end = comments.index.get(method.boundary)!;
-		const stack: BodyFacts[] = [{ body: method, ordinaryCount: 0, ordinal: 0, hasDirectConditionalBoundary: false }];
+	function scanMethod(method: BslCodeBody, id: number): boolean {
+		const key = methodKey(method);
+		const end = method.boundary.codeIndex;
+		const stack: BodyFacts[] = [{ body: method, id, ordinaryCount: 0, ordinal: 0, hasDirectConditionalBoundary: false }];
 		// Only the first physical line can have a query explanation. If its comment is inside
 		// an argument, remember that argument's extent, not the other arguments of the call.
 		const pairs: { close: string; argument: number }[] = [];
@@ -104,7 +107,7 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 					&& ts[last - 1]?.text !== '.') { return false; }
 				if (!isVar(ts[first])) {
 					const frame = stack[stack.length - 1];
-					statements.push({ segment, from:first, end:last+1, bodyId:bodyIds.get(frame.body)!, ordinal:frame.ordinal++, methodKey, first: ts[first], last: ts[last + Number(semicolon)], leading: label ?? ts[first], inlineScope });
+					statements.push({ segment, from:first, end:last+1, bodyId:frame.id, ordinal:frame.ordinal++, methodKey: key, first: ts[first], last: ts[last + Number(semicolon)], leading: label ?? ts[first], inlineScope });
 					stack[stack.length - 1].ordinaryCount++;
 				}
 			}
@@ -112,35 +115,36 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 			return true;
 		}
 
-		for (let i = comments.index.get(method.headerEnd)! + 1; i <= end; i++) {
+		for (let i = method.headerEnd.codeIndex + 1; i <= end; i++) {
 			check();
-			const t = ts[i], current = stack[stack.length - 1], opening = opens.get(t);
+			const t = ts[i], current = stack[stack.length - 1], openingId = opens.get(i);
+			const opening = openingId === undefined ? undefined : bodies[openingId];
 			if (t === current.body.boundary || opening) {
 				if (t === current.body.boundary) {
 					if (!finish(i - 1, false)) { return false; }
 					stack.pop();
 				} else if (first >= 0) { return false; } // No proven separator before an independent construct.
 				label = undefined;
-				if (opening) {
+				if (opening && openingId !== undefined) {
 					if (opening.parentIndex === null || bodies[opening.parentIndex] !== stack.at(-1)?.body) { return false; }
 					if (!['elsif','else','except'].includes(opening.kind)) { starts.set(opening.constructIndex,stack[stack.length-1].ordinal++); }
-					const frame = { body: opening, ordinaryCount: 0, ordinal: 0, hasDirectConditionalBoundary: false };
+					const frame = { body: opening, id: openingId, ordinaryCount: 0, ordinal: 0, hasDirectConditionalBoundary: false };
 					controls.push(frame); stack.push(frame);
-					i = comments.index.get(opening.headerEnd)!;
+					i = opening.headerEnd.codeIndex;
 				}
 			} else if (t.kind === 'preprocessor' || t.kind === 'annotation') {
 				if (first >= 0) { return false; }
-				if (t.kind === 'preprocessor' && isConditional(t)) { current.hasDirectConditionalBoundary = true; unsafe.add(methodKey); segment++; }
+				if (t.kind === 'preprocessor' && isConditional(t)) { current.hasDirectConditionalBoundary = true; unsafe.add(key); segment++; }
 				label = undefined;
 			} else if (t.kind === 'symbol' && t.text === ';') {
 				if (!finish(i - 1, true)) { return false; }
 			} else if (first < 0 && t.text === '~') {
 				if (ts[i + 1]?.kind !== 'word' || ts[i + 2]?.text !== ':') { return false; }
-				unsafe.add(methodKey); jumps.add(methodKey); i += 2;
+				unsafe.add(key); jumps.add(key); i += 2;
 				// A leading label on the same line may carry a before comment for its own command.
 				label = ts[i + 1]?.range.start.line === t.range.start.line ? t : undefined;
 			} else {
-				if (first < 0 && /^(?:goto|перейти)$/iu.test(t.text)) { unsafe.add(methodKey); jumps.add(methodKey); }
+				if (first < 0 && /^(?:goto|перейти)$/iu.test(t.text)) { unsafe.add(key); jumps.add(key); }
 				if (first < 0) { first = i; inlineAfter = comments.inline.get(t.range.start.line)?.after; }
 				else if (!pairs.length && ambiguousStart(ts, first, i)) { return false; }
 				const pair = pairs.at(-1);
@@ -162,23 +166,23 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 				if (comma && pair) { pair.argument = i + 1; }
 			}
 		}
-		if (stack.length === 0) { valid.add(methodKey); }
+		if (stack.length === 0) { valid.add(key); }
 		return stack.length === 0;
 	}
 
-	for (const body of bodies) {
+	for (const [id, body] of bodies.entries()) {
 		check();
 		if (body.kind !== 'procedure' && body.kind !== 'function') { continue; }
 		const ns = statements.length, nc = controls.length;
-		if (!scanMethod(body)) { statements.length = ns; controls.length = nc; }
+		if (!scanMethod(body, id)) { statements.length = ns; controls.length = nc; }
 	}
 
-	function blockComments(body: BslBody): CommentRun[] {
+	function blockComments(body: BslCodeBody): CommentRun[] {
 		const result: CommentRun[] = [], headerEnd = body.headerEnd;
 		candidate(result, comments.before.get(body.headerStart), 'before');
 		const inline = comments.inline.get(headerEnd.range.end.line);
 		if (inline?.after === headerEnd) { candidate(result, inline.run, 'inline'); }
-		const next = ts[comments.index.get(headerEnd)! + 1];
+		const next = ts[headerEnd.codeIndex + 1];
 		// The next token must start an ordinary command, child, or boundary, not a fence/declaration/label.
 		if (next.kind !== 'annotation' && next.kind !== 'preprocessor' && !isVar(next) && next.text !== ';' && next.text !== '~') {
 			candidate(result, comments.following.get(headerEnd), 'bodyStart');
@@ -228,5 +232,5 @@ export function buildStatementLayout(model: BslModel, check: () => void) {
 		return { anchor: s.first.range, range: { start: s.first.range.start, end: s.last.range.end }, comments: result };
 	}
 
-	return { blocks, statementFor, statements: statements as readonly FlowStatement[], valid, unsafe, jumps, starts, tokenIndex: comments.index };
+	return { blocks, statementFor, statements: statements as readonly FlowStatement[], valid, unsafe, jumps, starts };
 }

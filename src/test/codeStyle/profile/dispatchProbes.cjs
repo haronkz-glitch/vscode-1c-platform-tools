@@ -15,6 +15,8 @@ module.exports = {
 			"for (const [requestId, read] of pending) { P.wire('abandoned', assignment, null, requestId); read.reject(new SourceDataError('cancelled', 'Операция отменена.')); }");
 		before('if (response.ok) { read.resolve', "P.wire('settle', response, response.ok ? 'ok' : response.error.code === 'cancelled' ? 'cancelled' : 'error');");
 		before('current = undefined;\n\t\t\tfor (const', "P.wire('executionEnd', assignment);");
+		before('store.send({ ...packet,', "P.wire('send', packet, 'store');");
+		before('} else { post(packet); }', "P.wire('sent', packet, 'store');");
 		before('current = undefined;\n\t\t\tclearPending();', "P.wire('executionExit', assignment, targetToken.isCancellationRequested ? 'cancelled' : null);");
 		for (const [port, route] of [['port', 'host'], ['dataPort?', 'data'], ['dispatchPort?', 'dispatcher']]) {
 			const listener = port + '.on';
@@ -49,6 +51,13 @@ module.exports = {
 		before("const message = { type: 'receipt' as const", "P.count('data.compute.receipt');");
 	},
 	'workers/workerPool': ({ before, replace }) => {
+		before('void dispatcher.authorize(', "P.wire('handle', msg);");
+		replace('const value = await source(ruleId, request);', `P.wire('sourceCall', msg);
+					const pendingRead = source(ruleId, request);
+					P.wire('sourceReturn', msg);
+					const value = await pendingRead;`);
+		before('store.hostFact({', "P.wire('sourceOutcome', msg, response.ok ? 'ok' : 'error');");
+		replace('worker.postMessage(response);', "P.wire('send', response); worker.postMessage(response); P.wire('sent', response);");
 		replace('const post = (msg: HostMessage) => {', 'const post = (msg: HostMessage, request?) => {');
 		replace('post(response);', 'post(response, msg);');
 		before('if (stopping || this.unavailable)', "if (msg?.type === 'sourceRequest' || msg?.type === 'result') P.wire('callback', msg, 'host');");
@@ -97,10 +106,14 @@ module.exports = {
 						P.op('prepareAbort', operationId, linked.isCancellationRequested ? 'cancelled' : 'stale');`);
 	},
 	'workers/storeWorker': ({ before }) => {
+		before('const id = message.type === \'receipt\'', "if (message.type === 'result') P.wire('callback', message, 'store');");
 		before('sourcePlatform.dirty =', 'P.observeStore(store);');
 		before('work.committing = true;', "P.op('acceptStart', operationId);");
 		before('let ledger = drains.get(runId);', "P.op('acceptEnd', operationId, P.commitOutcome(results) ?? 'noCommit');");
 		before("dispatcher?.postMessage({ type: 'terminal', operationId", "P.op('releaseSignal', operationId);");
+	},
+	'workers/storeAcceptance': ({ before }) => {
+		before('for (const pair of result.pairs)', "P.wire('restored', packet, 'store');");
 	},
 	'core/issueStore': ({ before, replace }) => {
 		before('const results: CommitResult[] = [];', "let profileOutcome = 'noCommit';");

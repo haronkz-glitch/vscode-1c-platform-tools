@@ -3,12 +3,11 @@
 //#region Манифест
 /** @satisfies {import('./code-style').RuleManifest} */
 const manifest = {
-	apiVersion: 2,
+	apiVersion: 3,
 	id: 'sample-long-comment',
-	version: '1.0.0',
-	// Версия сборки для разработки. При публикации укажите первый выпуск с нужным API.
-	minPlatformToolsVersion: '0.9.40-rev2',
-	requires: ['analyzeBsl', 'checkCancellation'],
+	version: '1.1.1',
+	minPlatformToolsVersion: '0.9.40-rev19',
+	requires: ['bsl.tokens', 'checkCancellation'],
 	title: 'Длинный комментарий',
 	description: 'Отмечает комментарии BSL длиннее заданного предела.',
 	area: 'bsl',
@@ -20,7 +19,7 @@ const manifest = {
 //#endregion
 
 //#region Документация
-const documentation = `В сохранённом модуле BSL проверяются токены комментариев.
+const documentation = `В сохранённом модуле BSL проверяется длина комментариев.
 Длина считается в кодовых единицах UTF-16 от // включительно до конца строки.
 Сочетание // в строковом литерале не считается комментарием.
 
@@ -30,7 +29,7 @@ const documentation = `В сохранённом модуле BSL проверя
 //#endregion
 
 //#region Изменения
-const changes = 'Первый выпуск';
+const changes = '1.1.1 — шаблон получает токены комментариев через bsl.tokens API 3.';
 //#endregion
 
 //#region Параметры
@@ -48,18 +47,19 @@ const options = {
 async function check(context) {
 	const { checkCancellation } = context;
 	checkCancellation();
-	const result = await context.analyzeBsl();
+	const result = await context.bsl.tokens({ filter: { kinds: ['comment'] } });
 	checkCancellation();
 	if (result.status === 'skipped') { return { status: 'skipped' }; }
 
 	const { maxLength } = context.settings.options;
-	const { uri, tokens } = result.model;
+	const { uri, tokens } = result;
 	const issues = [];
 	for (const token of tokens) {
 		checkCancellation();
-		if (token.kind === 'comment' && token.text.length > maxLength) {
+		const length = token.text.length;
+		if (length > maxLength) {
 			issues.push({
-				message: `Длина комментария ${token.text.length} превышает предел ${maxLength}.`,
+				message: `Длина комментария ${length} превышает предел ${maxLength}.`,
 				location: { uri, range: token.range },
 			});
 		}

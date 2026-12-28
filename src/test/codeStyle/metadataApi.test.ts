@@ -53,7 +53,7 @@ suite('Code Style: metadata API', () => {
 		const composite = valueType(undefined, [...a.type.alternatives, ...b.type.alternatives]);
 		target.remember([a, b, c, composite]);
 		const reads = new Set<string>();
-		const api = target.forRule('rule', reads, new Set(), () => {}, p => p, true);
+		const api = target.forRule('rule', reads, new Set(), () => {}, p => p);
 		for (const invalid of [{ ...c, name: '?' }, { ...c, type: { ...c.type } }, { ...c, type: composite }]) {
 			assert.equal(api.resolveMembers!([b, invalid]), undefined);
 		}
@@ -63,10 +63,12 @@ suite('Code Style: metadata API', () => {
 		assert.equal(api.resolveMembers!([b, a]), undefined);
 		assert.equal(reads.size, 1);
 		const cached = await first;
-		const results = api.resolveMembers!([a, b, c, b])!;
-		assert.deepEqual(calls, ['readMetadataMembers', 'readKnownBatch']);
-		assert.deepEqual(await within(results[0]), cached);
-		gate.resolve();
+		const results = api.resolveMembers([a, b, c, b]);
+		try {
+			assert.ok(results && Object.isFrozen(results));
+			assert.deepEqual(calls, ['readMetadataMembers', 'readKnownBatch']);
+			assert.deepEqual(await within(results[0]), cached);
+		} finally { gate.resolve(); }
 		const actual = await Promise.all(results);
 		assert.deepEqual(actual[1], actual[3]);
 		assert.deepEqual(await Promise.all(api.resolveMembers!([a, b, c, b])!), actual);
@@ -75,7 +77,7 @@ suite('Code Style: metadata API', () => {
 		const control = new TargetMetadata({ sourceKind: 'bsl' }, async () => skipped);
 		control.remember([a, b, c]);
 		const prior = new Set<string>();
-		const scalar = control.forRule('rule', prior, new Set(), () => {}, p => p, true);
+		const scalar = control.forRule('rule', prior, new Set(), () => {}, p => p);
 		assert.deepEqual(await Promise.all([a, b, c, b].map(x => scalar.resolveMember(x.type, x.name))), actual);
 		assert.deepEqual([...reads], [...prior]);
 	});
@@ -103,7 +105,7 @@ suite('Code Style: metadata API', () => {
 			});
 			const items = [...'ABCDE'].map(name => item(name));
 			target.remember(items);
-			const api = target.forRule('rule', new Set(), new Set(), () => {}, p => p, true);
+			const api = target.forRule('rule', new Set(), new Set(), () => {}, p => p);
 			const results = api.resolveMembers!(items)!;
 			assert.deepEqual(started, [...'ABCDE']);
 			assert.equal(requests, 1);
@@ -146,7 +148,9 @@ suite('Code Style: metadata API', () => {
 				const result = await metadata.resolveType({ typeSets: ['cfg:DefinedType.Test'] });
 				assert.ok(result.status === 'ready');
 				assert.equal((await metadata.resolveType(result.type)).status, 'ready');
-				assert.equal((await metadata.resolveType({ ...result.type })).status, 'skipped');
+				const rejected = await metadata.resolveType({ ...result.type });
+				assert.equal(rejected.status, 'skipped');
+				assert.ok(Object.isFrozen(rejected));
 				if (id === 'b') { cancelled.cancel(); }
 				return [];
 			} }));
