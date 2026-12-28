@@ -572,26 +572,7 @@ test('#125: Store однократно публикует актуальную �
 	const nextHostMessage = () => once(worker, 'message', { signal: t.signal }).then(([message]) => message as WorkerMessage);
 	const nextDataMessage = () => once(data.port1, 'message', { signal: t.signal }).then(([message]) => message as Direct);
 	const nextResult = () => once(forwarded.port1, 'message', { signal: t.signal }).then(([message]) => message as Packet);
-	// Host's settled response is on a different port; it cannot prove receipt of Dispatcher terminal.
-	const settled = async (operationId: number) => {
-		const result = await receive(msg => msg.type === 'settled' && msg.operationId === operationId);
-		if (!terminals.includes(operationId)) {
-			await new Promise<void>((resolve, reject) => {
-				const cleanup = () => {
-					dispatcher.port.off('message', message);
-					t.signal.removeEventListener('abort', cancelled);
-				};
-				const message = (msg: { type: string; operationId?: number }) => {
-					if (msg.type === 'terminal' && msg.operationId === operationId) { cleanup(); resolve(); }
-				};
-				const cancelled = () => { cleanup(); reject(t.signal.reason); };
-				dispatcher.port.on('message', message);
-				t.signal.addEventListener('abort', cancelled, { once: true });
-				if (t.signal.aborted) { cancelled(); }
-			});
-		}
-		return result;
-	};
+	const settled = (operationId: number) => receive(msg => msg.type === 'settled' && msg.operationId === operationId);
 	const visible = async () => (await read()).value as readonly { message: string }[];
 	const commits = () => inStorage.flatMap(msg => msg.change?.reason === 'commit' ? [msg.change] : []);
 	assert.equal((await nextHostMessage()).type, 'ready');
