@@ -12,8 +12,8 @@ module.exports = {
 		const calls = await ctx.bsl.callSites({ filter: { calleeNames: ['МойКласс'] } });
 		if (tokens.status === 'skipped' || calls.status === 'skipped') { return { status: 'skipped' }; }
 		const track = ctx.bsl.createBranchTracker(3, flag => {
-			if (flag === 'вебклиент') return [1, 2];
-			if (flag === 'тонкийклиент') return [2, 1];
+			if (flag === 'вебклиент') { return [1, 2]; }
+			if (flag === 'тонкийклиент') { return [2, 1]; }
 		});
 		let mask = 3, next = 0;
 		const issues = [];
