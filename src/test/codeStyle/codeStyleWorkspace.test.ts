@@ -754,10 +754,27 @@ suite('Code Style: интеграция в рабочей области VS Code
 		const { write: set, restore } = globalSettings(['codeStyle.projectRules', 'codeStyle.scanOnSave']);
 		const failures: unknown[] = [];
 		const context = contextFor(a.root);
-		let added = false, workspaceProjects: vscode.Disposable | undefined, service: CodeStyleService | undefined;
+		let workspaceProjects: vscode.Disposable | undefined, service: CodeStyleService | undefined;
 		const id = 'layout-refresh-r87';
-		const ready = async (key: string) => {
-			const result = await service!.readIssueSnapshot(key);
+		// Mocha's outer timeout does not cancel promises; reserve time for dispose and folder cleanup.
+		const deadline = Date.now() + 35_000;
+		const invalidated: string[][] = [];
+		const wait = async <T>(step: string, operation: Promise<T>): Promise<T> => {
+			let timer: NodeJS.Timeout | undefined;
+			try {
+				return await Promise.race([operation, new Promise<never>((_, reject) => {
+					timer = setTimeout(() => {
+						const states = [a, b].map(({ project: { key } }) => ({
+							key, refreshing: service?.['events'].isRefreshing(key), reading: service?.['events'].isReadingFile(key),
+							working: service?.['scheduler'].hasWork(key), scope: service?.['events'].knownProject(key)?.paths.roots.map(source => source.root),
+						}));
+						reject(new Error(step + ': ' + JSON.stringify({ invalidated, states })));
+					}, Math.max(1, deadline - Date.now()));
+				})]);
+			} finally { clearTimeout(timer); }
+		};
+		const ready = async (key: string, step = key) => {
+			const result = await wait('Готовность ' + step, service!.readIssueSnapshot(key));
 			assert.equal(result.status, 'ready', JSON.stringify(result));
 			return result;
 		};
@@ -773,22 +790,23 @@ suite('Code Style: интеграция в рабочей области VS Code
 			}
 			await fs.mkdir(path.dirname(module.fsPath), { recursive: true });
 			await fs.writeFile(module.fsPath, '// Additional configuration\n');
-			await setTestFolders(index, 0, ...folders);
-			added = true;
+			await wait('Добавление папок', setTestFolders(index, 0, ...folders));
 			registerProjectLayoutWatch(context);
 			workspaceProjects = initWorkspaceProjects(context);
-			await refreshProjects();
+			await wait('Первичное обнаружение проектов', refreshProjects());
 			service = new CodeStyleService(context);
 			const definition = rule(id);
 			service.addUserRule(definition, await bindRule(definition,
 				findingBody("require('node:path').basename(require('node:url').fileURLToPath(ctx.target.uri))")));
 			const disabled = Object.fromEntries(service.listRules().filter(rule => rule.id !== id).map(rule => [rule.id, { enabled: false }]));
 			await set('codeStyle.projectRules', { [a.project.key]: disabled, [b.project.key]: disabled });
-			await service['events']['projects'].ready;
-			for (const fixture of [a, b]) { await observeBsl(service, vscode.Uri.parse(fixture.target.uri), true); }
+			await wait('Инициализация событий', service['events']['projects'].ready ?? Promise.resolve());
+			for (const fixture of [a, b]) {
+				await wait('Наблюдение BSL ' + fixture.root, observeBsl(service, vscode.Uri.parse(fixture.target.uri), true));
+			}
 			await set('codeStyle.scanOnSave', true);
 			for (const fixture of [a, b]) {
-				const result = await service.scanProject(fixture.root);
+				const result = await wait('Первичная проверка ' + fixture.root, service.scanProject(fixture.root));
 				assert.equal(result.status, 'completed', JSON.stringify({ errors: result.errors, pairs: result.pairs }));
 			}
 			const unaffected = await ready(b.project.key);
@@ -800,37 +818,45 @@ suite('Code Style: интеграция в рабочей области VS Code
 			};
 			const steps = [
 				{ first: marker.fsPath, change: () => fs.copyFile(path.join(a.dir, 'Configuration.xml'), marker.fsPath), file: module },
-				{ first: extra.fsPath, change: () => apply(edit => edit.renameFile(extra, renamed)), file: vscode.Uri.joinPath(renamed, relative) },
+				{ first: extra.fsPath, movedTo: renamed.fsPath, change: () => apply(edit => edit.renameFile(extra, renamed)), file: vscode.Uri.joinPath(renamed, relative) },
 				{ first: renamed.fsPath, change: () => apply(edit => edit.deleteFile(renamed, { recursive: true })), file: undefined },
 			];
-			for (const { first, change, file } of steps) {
-				const before = await ready(a.project.key);
+			for (const { first, movedTo, change, file } of steps) {
+				invalidated.length = 0;
+				const before = await ready(a.project.key, 'до изменения ' + first);
 				const signaled = deferred<{
 					affected: Promise<boolean>;
 					other: Promise<boolean>;
 					next: ReturnType<typeof ready>;
 				}>();
 				const signal = onDidInvalidateProjectLayout(paths => {
-					if (!paths?.some(changed => projectKeyOf(changed) === projectKeyOf(first))) { return; }
+					// A native watcher can invalidate a removed directory through its contained marker,
+					// before the VS Code rename/delete event for the directory itself.
+					invalidated.push(paths ? [...paths] : []);
+					if (!paths?.some(changed => sameOrUnder(changed, first) ||
+						(movedTo !== undefined && sameOrUnder(changed, movedTo)))) { return; }
 					signal.dispose();
 					const stillCurrent = (key: string, revision: string) =>
 						service!.readIssueSnapshot(key, revision).then(result => result.status === 'ready');
-					signaled.resolve({
+					const reads = {
 						affected: stillCurrent(a.project.key, before.snapshot.revision),
-						other: stillCurrent(b.project.key, unaffected.snapshot.revision), next: ready(a.project.key),
-					});
+						other: stillCurrent(b.project.key, unaffected.snapshot.revision), next: ready(a.project.key, 'после изменения ' + first),
+					};
+					// These three reads start together. Attach failure handlers before waiting for the edit to finish.
+					for (const result of Object.values(reads)) { void result.catch(() => {}); }
+					signaled.resolve(reads);
 				});
 				try {
-					await change();
-					const { affected, other, next } = await signaled.promise;
-					assert.equal(await affected, false, first);
-					assert.equal(await other, true, first);
+					await wait('Изменение ' + first, change());
+					const { affected, other, next } = await wait('Событие раскладки ' + first, signaled.promise);
+					assert.equal(await wait('Отзыв курсора A ' + first, affected), false, first);
+					assert.equal(await wait('Курсор B ' + first, other), true, first);
 					const result = await next;
 					assert.notEqual(result.snapshot.revision, before.snapshot.revision);
-					const issues: readonly Issue[] = (await service!.getIssues({ projectKey: a.project.key })).issues;
+					const issues: readonly Issue[] = (await wait('Замечания A ' + first, service!.getIssues({ projectKey: a.project.key }))).issues;
 					assert.deepEqual(expected(issues.map(issue => vscode.Uri.parse(issue.location.uri).fsPath)),
 						expected([vscode.Uri.parse(a.target.uri).fsPath, ...(file ? [file.fsPath] : [])]));
-					assert.equal((await ready(b.project.key)).snapshot.revision, unaffected.snapshot.revision);
+					assert.equal((await ready(b.project.key, 'неизменённый B ' + first)).snapshot.revision, unaffected.snapshot.revision);
 				} finally { signal.dispose(); }
 			}
 		} catch (error) { failures.push(error); }
@@ -840,7 +866,13 @@ suite('Code Style: интеграция в рабочей области VS Code
 				() => workspaceProjects?.dispose(),
 				...context.subscriptions.map(subscription => () => subscription.dispose()),
 				restore,
-				() => added ? setTestFolders(index, folders.length) : undefined,
+				async () => {
+					// The folder event itself may have timed out after the operation was applied.
+					const keys = new Set(folders.map(({ uri }) => projectKeyOf(uri.fsPath)));
+					const current = vscode.workspace.workspaceFolders ?? [];
+					const indices = current.flatMap((folder, position) => keys.has(projectKeyOf(folder.uri.fsPath)) ? [position] : []);
+					await finishCleanups([], indices.reverse().map(position => () => changeTestFolders(position, 1, [], within)));
+				},
 				() => a.cleanup(),
 				() => b.cleanup(),
 			]);
