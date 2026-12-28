@@ -373,6 +373,10 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	const otherFact = (method: StoreUpdate, ...args: unknown[]) => send({ type: 'fact', key: projectB.key, method, args,
 		clock: otherClock, revision: Atomics.load(otherClock, 0) });
 	otherFact('setRuleRevisions', projectB.key, revisions);
+	// Initialize B's enabled sources before accepting results, as real scan preparation does.
+	const knownSourcesB = [task.target.sourceKey];
+	local.applySourceScope(projectB.key, new Set(), knownSourcesB);
+	otherFact('applySourceScope', projectB.key, new Set(), knownSourcesB);
 	await openRun(projectB, runB);
 	const other = operation(7, '11', projectB, runB);
 	send(other.registration); await data.pass(other.receipt); await dispatcher.pass(other.assigned); await compute.pass(other.packet);
@@ -390,8 +394,11 @@ test('#94 A2/A3: Store ждёт факты по разным портам и с�
 	const waiting = globalIssues();
 	await visible();
 	assert.ok(!inStorage.some(msg => msg.id === waiting && msg.type === 'response'));
-	otherFact('applySourceScope', projectB.key, new Set([task.target.sourceKey]));
+	otherFact('applySourceScope', projectB.key, new Set(knownSourcesB), knownSourcesB);
 	assert.deepEqual(await projects(waiting), new Set([key]));
+	const clearedB = await read('getIssues', projectB.key);
+	assert.equal(clearedB.error, undefined);
+	assert.deepEqual(clearedB.value, []);
 
 	// Host receives one full answer. Ordered transformations and confirmation send only the final id and small headers.
 	const fenceId = nextRequest(), requested = { mode: 'full', projectRoot: task.project.root } as const;
