@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import * as workspaceProjects from '../../shared/workspaceProjects';
+import { isCommandExposedToMcp } from '../../shared/mcpCommandPolicy';
 import * as webviewTemplate from '../../shared/webviewTemplate';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as settingsSelection from '../../features/codeStyle/core/settingsSelection';
@@ -408,6 +409,7 @@ suite('Code Style: представление настроек', () => {
 		const manifest = JSON.parse(await fs.readFile(context.asAbsolutePath('package.json'), 'utf8'));
 		const { commands, menus }: { commands: Entry[]; menus: Record<string, Entry[]> } = manifest.contributes;
 		for (const command of [enableTouch, disableTouch]) {
+			assert.equal(isCommandExposedToMcp(command), false);
 			const matches = (item: Entry) => item.command === command;
 			assert.equal(commands.filter(matches).length, 1);
 			assert.deepEqual(menus.commandPalette.filter(matches), [{ command, when: 'false' }]);

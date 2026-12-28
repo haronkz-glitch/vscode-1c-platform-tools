@@ -113,6 +113,8 @@ const WITH_SYNC_RESULT_EXACT = [
 const HIDDEN_EXACT = [
 	`${COMMAND_PREFIX}codeStyle.importScript`,
 	`${COMMAND_PREFIX}codeStyle.toggleCheckMode`,
+	`${COMMAND_PREFIX}codeStyle.enableTouchMode`,
+	`${COMMAND_PREFIX}codeStyle.disableTouchMode`,
 	`${COMMAND_PREFIX}open`,
 	`${COMMAND_PREFIX}removeView`,
 	`${COMMAND_PREFIX}toggleVisibility`,
