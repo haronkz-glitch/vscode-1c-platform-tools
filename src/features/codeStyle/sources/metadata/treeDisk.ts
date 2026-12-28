@@ -99,9 +99,6 @@ export async function readTreeDisk(environment: {
 					await Promise.all(entries.map(async entry => {
 						const key = childKey(entry.name);
 						if (key === undefined) { return; }
-						if (entry.isSymbolicLink()) {
-							throw new Error('Не удалось подтвердить состав дерева метаданных через ссылку: ' + path.join(directory, entry.name));
-						}
 						if (entry.isDirectory()) { pending.push(path.join(directory, entry.name)); return; }
 						if (!entry.isFile() || !extensions.has(path.extname(entry.name).toLowerCase())) { return; }
 						const file = path.join(directory, entry.name);

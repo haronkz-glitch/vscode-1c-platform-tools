@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import * as identity from '../../features/codeStyle/core/identity';
+import * as caches from '../../features/codeStyle/cache/cache';
 import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
 import * as sourceVersion from '../../features/codeStyle/core/sourceVersion';
 import type { ProjectRef } from '../../features/codeStyle/contracts/targets';
@@ -52,7 +53,6 @@ function fingerprint(result: SourceInventory): string {
 async function countEnumerableOperations(project: ProjectRef, roots: readonly string[]) {
 	const rootPaths = new Set([...roots, project.root].map(identity.keyOfPath));
 	const fsCounts = {
-		realpath: { roots: 0, directories: 0, files: 0 },
 		readdir: { roots: 0, directories: 0, files: 0 },
 		stat: { roots: 0, directories: 0, files: 0 },
 	};
@@ -65,7 +65,7 @@ async function countEnumerableOperations(project: ProjectRef, roots: readonly st
 		} });
 	}
 	const common = { 'node:fs/promises': {
-		...fs, realpath: count('realpath', fs.realpath), readdir: count('readdir', fs.readdir), stat: count('stat', fs.stat),
+		...fs, readdir: count('readdir', fs.readdir), stat: count('stat', fs.stat),
 	}, 'node:path': path, vscode, '../../core/identity': identity };
 	const session = new Session();
 	session.connect();
@@ -74,18 +74,21 @@ async function countEnumerableOperations(project: ProjectRef, roots: readonly st
 		await session.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
 		const projectFile = 'sources/project/sourcePaths.ts';
 		const platform = { sourcePlatform: { ...sourcePlatform } };
-		const sourcePaths = await loadSubject(projectFile, { ...common, '../../core/sourceVersion': sourceVersion,
-			'../../../../shared/fileVersion': fileVersion, '../../../../shared/objectPaths': objectPaths,
+		const sourcePaths = await loadSubject(projectFile, { ...common, '../../../../shared/objectPaths': objectPaths,
 			'../../../../shared/projectLayout': projectLayout, '../../core/sourcePlatform': platform,
 		});
 		const projectSource = await loadSubject('sources/project/projectSource.ts', {
 			...common, './sourcePaths': sourcePaths, '../../core/sourcePlatform': platform,
 			'../../../../shared/projectLayout': projectLayout, '../../../../shared/workspaceProjects': workspaceProjects,
 		});
+		const inputs = await loadSubject('sources/freshness/inputs.ts', {
+			...common, '../../cache/cache': caches, '../project/sourcePaths': sourcePaths,
+			'../../../../shared/fileVersion': fileVersion, '../../core/sourceVersion': sourceVersion,
+		});
 		const { BslSourceProvider: Provider } = await loadSubject<{ BslSourceProvider: typeof BslSourceProvider }>('sources/bsl/bslSource.ts', {
 			'./bslMetadata': { BslMetadata },
 			...common, '../../core/sourceVersion': sourceVersion, '../project/projectSource': projectSource,
-			'../../../../shared/fileVersion': fileVersion,
+			'../freshness/inputs': inputs,
 		});
 		const result = await new Provider().enumerate(project, {}, token);
 		const coverage = await session.post('Profiler.takePreciseCoverage');
@@ -98,12 +101,10 @@ async function countEnumerableOperations(project: ProjectRef, roots: readonly st
 		const prepared = calls('prepareProjectSources');
 		const logicalOwnerLookups = calls('sourceForPathKey') || calls('sourceForFile');
 		// Each relevant sort is unconditional in its function for this fixture, which has no excluded roots.
-		const sorts = { sourceRoots: sourceRootBuilds, physicalRoots: calls('trustedRoots'),
-			logicalOwners: prepared ? 0 : calls('sourceForFile') };
+		const sorts = { sourceRoots: sourceRootBuilds, logicalOwners: prepared ? 0 : calls('sourceForFile') };
 		assert.ok(sourceRootBuilds > 0);
 		assert.ok(logicalOwnerLookups > 0);
-		assert.equal(sorts.physicalRoots, 1);
-		assert.equal(fsCounts.realpath.files, result.targets.length);
+		assert.ok(fsCounts.readdir.roots > 0 && result.targets.length > 0);
 		assert.equal(fsCounts.stat.files, result.targets.length);
 		if (prepared) { assert.equal(sourceRootBuilds, 1); }
 		return { digest: fingerprint(result), fsCounts, sourceRootBuilds, logicalOwnerLookups, sorts };

@@ -31,7 +31,6 @@ suite('Code Style: URI-контекст хранилища', () => {
 		const calls = sourceCalls();
 		try {
 			assert.deepEqual((await e.store.commitTarget(entries)).map(r => r.applied), [true, true]);
-			assert.equal(calls.roots(), 0);
 			assert.deepEqual(files.map(calls.real), [0, 0, 0]);
 			assert.deepEqual(files.map(calls.last), [0, 0, 0]);
 			assert.deepEqual(calls.stats(e.root), []);

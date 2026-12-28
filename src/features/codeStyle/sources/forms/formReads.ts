@@ -20,20 +20,15 @@ const formCacheIdentity = (project: ProjectRef, sourceKey: string, file: string)
 type FormFiles = { uri: string; descriptorUri?: string; version: string; configurationVersion: string };
 
 // Cached property readers retain only the version evidence, without the consuming target's execution context.
-async function formVersions(project: ProjectRef, source: SourceRef, files: FormFiles, watchers: readonly { current(): void }[]) {
-	const paths = sourceInputs(project).paths.ownedUris();
-	const descriptorVersion = async () => {
-		if (!files.descriptorUri) { return null; }
-		try { return await paths.saved(files.descriptorUri, source.key); }
-		catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; } return null; }
-	};
+async function formVersions(source: SourceRef, files: FormFiles, watchers: readonly { current(): void }[]) {
+	const descriptorVersion = () => files.descriptorUri ? persistedVersion(files.descriptorUri, false, true) : null;
 	const origin = await descriptorVersion();
 	const current = () => {
 		for (const watcher of watchers) { watcher.current(); }
 		assertSaved(files.uri);
 	};
 	const assertVersion = async () => {
-		const [form, config, descriptor] = await Promise.all([paths.saved(files.uri, source.key), diskVersion(source.entry), descriptorVersion()]);
+		const [form, config, descriptor] = await Promise.all([persistedVersion(files.uri), diskVersion(source.entry), descriptorVersion()]);
 		if (form !== files.version || config !== files.configurationVersion || descriptor !== origin) { stale(); }
 		current();
 	};
@@ -97,6 +92,11 @@ export class FormsReader extends BslMetadata {
 	async readFormModel(project: ProjectRef, target: TargetDescriptor, token: CancellationToken, early?: EarlyFormRead): Promise<FormContentModel> {
 		checkCancellation(token);
 		const { source, file, metadata, location, version } = this.admitted(project, target);
+		const { paths } = sourceInputs(project);
+		paths.resolve(source.entry).admit(source.key);
+		// Embedded EDT forms have no independent descriptor; their owner's flag is not form evidence.
+		const hasCfeDescriptor = source.kind === 'extension' && (!location.ownerFile || !sameFile(location.descriptor, location.ownerFile));
+		if (hasCfeDescriptor || early) { paths.resolve(location.descriptor).admit(source.key); }
 		const schemaVersion = source.format === 'edt' ? '' : await this.metadataProvider.schemaVersion(project, source, target);
 		if (source.format === 'designer' && !schemaVersion) {
 			throw new SourceDataError('unsupportedSource', 'Не подтверждена версия XML-схемы формы.');
@@ -104,9 +104,7 @@ export class FormsReader extends BslMetadata {
 		const environment = await this.reads.environment(project, token);
 		const observed = this.reads.propertyFiles(project.key, file, source.entry, source.root);
 		const descriptor = this.reads.files([location.descriptor]);
-		// In EDT an embedded object's form has no independent descriptor; its owner's flag is not form evidence.
-		const hasCfeDescriptor = source.kind === 'extension' && (!location.ownerFile || !sameFile(location.descriptor, location.ownerFile));
-		const { origin, current, assertVersion } = await formVersions(project, source, {
+		const { origin, current, assertVersion } = await formVersions(source, {
 			uri: target.uri, descriptorUri: hasCfeDescriptor ? target.form!.descriptorUri : undefined,
 			version, configurationVersion: metadata.configurationVersion!,
 		}, [environment, observed, descriptor]);

@@ -97,7 +97,6 @@ suite('Code Style: Git в области проекта', () => {
 
 	test('#69: покрытие и неизвестные цели используют уже найденных владельцев без файловых проверок', () => {
 		const owner = mock.method(PreparedProjectSources.prototype, 'sourceForPathKey');
-		const roots = mock.method(PreparedProjectSources.prototype, 'trustedRoots');
 		try {
 			const selection = resolveScanSelection(e.project, { mode: 'partial', projectRoot: e.root,
 				files: [e.target.uri], targetKeys: [e.target.targetKey] });
@@ -106,8 +105,7 @@ suite('Code Style: Git в области проекта', () => {
 			assert.equal(selection.coverageSelectors('bsl', route)?.get(e.target.sourceKey)?.size, 1);
 			assert.deepEqual(selection.missing(route.scope, []).map(error => error.sourceKey), [e.target.sourceKey, e.target.sourceKey]);
 			assert.equal(owner.mock.callCount(), 2);
-			assert.equal(roots.mock.callCount(), 0);
-		} finally { roots.mock.restore(); owner.mock.restore(); }
+		} finally { owner.mock.restore(); }
 	});
 
 	for (const scanOnSave of [false, true]) {

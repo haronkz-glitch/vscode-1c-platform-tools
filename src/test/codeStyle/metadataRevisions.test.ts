@@ -384,7 +384,6 @@ suite('Code Style: #57 смена ревизии метаданных', () => {
 			assert.equal(await read(), 0);
 			assert.deepEqual(commands, ['cf-enum-labels', 'cf-role-rights-get']);
 			assert.deepEqual(calls.stats(e.root), []);
-			assert.equal(calls.roots(), 0);
 			facts.set(uri, 'new');
 			await read();
 			assert.deepEqual(commands, ['cf-enum-labels', 'cf-role-rights-get', 'cf-role-rights-get']);

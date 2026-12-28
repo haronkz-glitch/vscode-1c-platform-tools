@@ -746,7 +746,7 @@ suite('Code Style: Planner', () => {
 				assert.deepStrictEqual(Object.keys(bind).sort(), ['flags', 'ids', 'measure', 'operationId', 'type']);
 				assert.deepStrictEqual(bind.ids, ['reader']);
 				assert.deepStrictEqual([bindCount(), readyCount(), messages.filter(message => message.type === 'request').length], [1, 0, 1]);
-				assert.deepStrictEqual([calls.stat(file), calls.real(file), calls.roots(), providerRead.mock.callCount()], [1, 0, 0, 0]);
+				assert.deepStrictEqual([calls.stat(file), calls.real(file), providerRead.mock.callCount()], [1, 0, 0]);
 				assert.ok(!hostReads.mock.calls.some(call => typeof call.arguments[0] === 'string' &&
 					identity.keyOfPath(call.arguments[0]) === identity.keyOfPath(file)));
 				assert.strictEqual(subject['updates'].size, 0);
@@ -1257,7 +1257,7 @@ suite('Code Style: Planner', () => {
 				const scan = await subject.scan(ids.slice(0, count));
 				assert.equal(scan.status, 'completed', JSON.stringify(scan));
 				assert.equal(scan.pairs.length, count);
-				assert.deepStrictEqual([calls.stat(file), calls.stat(related), calls.real(file), calls.real(related), calls.roots()], [1, 1, 0, 0, 0]);
+				assert.deepStrictEqual([calls.stat(file), calls.stat(related), calls.real(file), calls.real(related)], [1, 1, 0, 0]);
 			}
 			assert.equal(retries.mock.callCount(), 0);
 			const scheduler = new ScanScheduler(subject.subject, rules, e.store);
@@ -1269,7 +1269,7 @@ suite('Code Style: Planner', () => {
 						const result = await scheduler['start']({ mode: 'partial', projectRoot: e.root, files: [target], ruleIds: ids }, background);
 						assert.equal(execute.mock.callCount(), Number(target === e.target.uri), JSON.stringify(result));
 						assert.equal(calls.stat(file), Number(target === e.target.uri));
-						assert.deepStrictEqual([calls.real(file), calls.real(excluded), calls.roots()], [0, 0, 0]);
+						assert.deepStrictEqual([calls.real(file), calls.real(excluded)], [0, 0]);
 					}
 				}
 			} finally { scheduler.dispose(); }

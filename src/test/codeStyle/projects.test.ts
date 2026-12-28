@@ -35,7 +35,6 @@ suite('Code Style: проекты', () => {
 			}
 			assert.throws(() => target.resolve(e.target.uri, 'foreign'), { code: 'unsupportedSource' });
 			assert.deepStrictEqual(calls.stats(e.root), []);
-			assert.strictEqual(calls.roots(), 0);
 		} finally { calls.restore(); }
 	});
 
@@ -50,48 +49,27 @@ suite('Code Style: проекты', () => {
 		assert.strictEqual(directory.value, undefined);
 	});
 
-	test('Store: набор разделяет только подготовку корней и заново читает исключения', async () => {
-		const paths = projectSource.prepareProjectSources(e.project);
-		const files = await Promise.all(['A.xml', 'B.xml', 'New/C.xml'].map(name => e.write(name)));
-		const uris = files.map(fileUri);
-		const expected = await Promise.all(uris.map(uri => versions.persistedVersion(uri)));
-		const calls = sourceCalls();
-		try {
-			const batch = paths.ownedUris();
-			assert.deepStrictEqual([calls.roots(), calls.real(e.root), calls.stats(e.root).length], [0, 0, 0]);
-			const first = await Promise.all([batch.saved(uris[0]), batch.saved(uris[1], e.target.sourceKey)]);
-			assert.deepStrictEqual([...first, await batch.saved(uris[2])], expected);
-			assert.deepStrictEqual([calls.roots(), calls.real(e.root), calls.real(e.dir)], [1, 1, 1]);
-			assert.deepStrictEqual(files.map(calls.real), [1, 1, 1]);
-			assert.deepStrictEqual(files.map(calls.stat), [1, 1, 1]);
-			await assert.rejects(batch.saved(uris[0], 'other'));
-			await assert.rejects(batch.saved(fileUri(e.dir)), /обычный файл/);
-			assert.strictEqual(paths.excludedDirectory(path.dirname(files[2])), false);
-			const config = mock.method(vscode.workspace, 'getConfiguration', () => ({
-				get: (key: string, fallback: unknown) => key === 'artifacts.exclude' ? ['New'] : fallback,
-			} as vscode.WorkspaceConfiguration));
-			try {
-				await assert.rejects(paths.ownedUris().saved(uris[2]), /разрешённ/);
-				assert.strictEqual(calls.roots(), 2);
-			} finally { config.mock.restore(); }
-		} finally { calls.restore(); }
+	test('Настройки исключений применяются при подготовке нового набора источников', async () => {
+		const file = await e.write('New/C.xml');
+		const prepare = () => projectSource.prepareProjectSources(e.project).resolve(file);
+		assert.equal(prepare().admit().key, e.target.sourceKey);
+		const config = mock.method(vscode.workspace, 'getConfiguration', () => ({
+			get: (key: string, fallback: unknown) => key === 'artifacts.exclude' ? ['New'] : fallback,
+		} as vscode.WorkspaceConfiguration));
+		try { assert.throws(() => prepare().admit(e.target.sourceKey), /разрешённой области/); }
+		finally { config.mock.restore(); }
 	});
-	test('Store: файл появляется во время проверки предка, исчезновение корня не подтверждает отсутствие', async () => {
-		const paths = projectSource.prepareProjectSources(e.project);
-		const dir = path.join(e.dir, 'New'), file = path.join(dir, 'A.xml'), uri = fileUri(file);
-		await fs.mkdir(dir);
-		const original = paths.ownedPath.bind(paths);
-		const parent = mock.method(paths, 'ownedPath', async (...args: Parameters<typeof original>) => {
-			const real = await original(...args);
-			await fs.writeFile(file, 'late');
-			return real;
-		});
-		assert.strictEqual(await paths.ownedUris().saved(uri), await versions.persistedVersion(uri));
-		assert.strictEqual(parent.mock.callCount(), 1);
-		const gone = { ...e.project, root: path.join(e.root, 'gone') };
-		const absent = projectSource.prepareProjectSources({ ...gone, layout: { ...gone.layout,
-			configuration: { ...gone.layout.configuration!, dir: path.join(gone.root, 'cf') } } });
-		await assert.rejects(absent.ownedUris().saved(fileUri(path.join(gone.root, 'cf', 'absent.xml'))), /Не подтверждён/);
+	test('Отсутствующий обычный файл появляется в следующей выборке', async () => {
+		const uri = fileUri(path.join(e.dir, 'New', 'A.xml'));
+		const read = () => {
+			const inputs = new TargetInputs(e.project, e.target, () => 0);
+			return inputs.file(inputs.resolve(uri, e.target.sourceKey));
+		};
+		const missing = read();
+		await assert.rejects(missing.version, { code: 'ENOENT' });
+		assert.equal(missing.value, null);
+		await e.write('New/A.xml');
+		assert.equal(await read().version, await versions.persistedVersion(uri));
 	});
 	test('0018: незавершённый snapshot дополняется известными проектами и кандидатами', async () => {
 		let requests = 0;
@@ -145,17 +123,6 @@ suite('Code Style: проекты', () => {
 		await fs.writeFile(path.join(outside, 'Module.bsl'), '');
 		assert.throws(() => inputs.resolve(fileUri(path.resolve(e.dir, '../outside/Module.bsl'))),
 			/Путь вне разрешённой области источника/);
-		const link = path.join(e.dir, 'link');
-		try {
-			await fs.symlink(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
-		}
-		catch (error) {
-			if (['EPERM', 'EACCES', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) {
-				return;
-			}
-			throw error;
-		}
-		await assert.rejects(() => projectSource.prepareProjectSources(e.project).ownedUris().saved(fileUri(path.join(link, 'Module.bsl'))));
 	});
 	test('0022: EDT проверяет BSL только внутри src', async () => {
 		const configuration = { ...e.project.layout.configuration!, dir: e.dir, format: 'edt' as const };

@@ -47,7 +47,6 @@ suite('Code Style #57: зависимости членов метаданных'
 				const result = await provider.readMetadataMembers(e.project, e.target, owner.fullName, undefined,
 					fileVersion, token, { metadataTarget }, { select: 'types', names: ['A'] });
 				assert.equal(result.status, 'ready');
-				assert.equal(calls.roots(), 0);
 				assert.deepEqual(files.map(calls.last), [0, 0]);
 				assert.deepEqual(files.map(calls.stat), [0, 0]);
 				for (const root of roots) {

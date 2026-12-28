@@ -2231,11 +2231,9 @@ suite('Code Style: общий контекст BSL', () => {
 		try {
 			const result = await target.request(request, token, token, 'a');
 			assert.deepEqual(result, [b, a, alias, e.target.uri].map(raw => [raw, identity.canonicalFileUri(raw)]));
-			assert.equal(calls.roots(), 0);
 			assert.deepEqual(files.map(calls.stat), [1, 1]);
 			assert.equal(calls.stats(e.root).length, 3);
 			await target.request(request, token, token, 'b');
-			assert.equal(calls.roots(), 0);
 			assert.equal(calls.stats(e.root).length, 3);
 		} finally { calls.restore(); }
 	});

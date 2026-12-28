@@ -43,7 +43,7 @@ suite('Code Style: движок', () => {
 			const calls = sourceCalls();
 			try {
 				assert.strictEqual((await run([select])).pairs[0].status, 'skipped');
-				assert.deepStrictEqual([calls.roots(), calls.stat(objectFile), calls.stat(configurationFile)], [0, 0, 0]);
+				assert.deepStrictEqual([calls.stat(objectFile), calls.stat(configurationFile)], [0, 0]);
 				assert.deepStrictEqual([calls.real(objectFile), calls.real(configurationFile)], [0, 0]);
 			} finally { calls.restore(); }
 		}

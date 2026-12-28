@@ -56,6 +56,20 @@ suite('Code Style #97: формы, инвентарь и Git', () => {
 				assert.deepEqual(changes([module, false]).bslFiles([source.key]), []);
 				assert.deepEqual(changes([content, true]).bslFiles([source.key]), []);
 				assert.equal(changes([common, true]).allows(target), false);
+				const contentOnly = await provider.read({ ...project, excludedRoots: [module] }, target, token);
+				assert.equal(contentOnly.uri, target.uri);
+				assert.equal(contentOnly.version, target.sourceVersion);
+				await fs.rm(path.join(source.root, 'Documents', 'Order', 'Forms', 'Main'), { recursive: true });
+				const remaining = await provider.enumerate(project, { files: [fileUri(content), fileUri(common)] }, token);
+				assert.deepEqual(remaining.errors, []);
+				assert.equal(remaining.complete, true);
+				assert.deepEqual(remaining.targets.map(item => item.uri), [fileUri(common)]);
+				await fs.unlink(source.entry);
+				const missingConfig = await provider.enumerate(project, { files: [fileUri(common)] }, token);
+				assert.deepEqual(missingConfig.targets, []);
+				assert.equal(missingConfig.complete, false);
+				assert.deepEqual(missingConfig.errors.map(error => error.code), ['formEnumerate']);
+				assert.match(missingConfig.errors[0].message, /ENOENT/);
 			} finally { await e.cleanup(); }
 		});
 	}

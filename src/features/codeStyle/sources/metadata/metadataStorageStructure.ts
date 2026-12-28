@@ -7,7 +7,7 @@ import type { MetadataDimensionStorage, MetadataIndexDeclaration, MetadataStorag
 import type { ProjectRef } from '../../contracts/targets';
 import { metadataIdentifier, propertyChecks } from '../../core/metadata/metadataPropertySelection';
 import { checkCancellation, SourceDataError } from '../../core/sourceError';
-import { assertSavedCanonical } from '../../core/sourceVersion';
+import { assertSavedCanonical, persistedVersion } from '../../core/sourceVersion';
 import { sourceInputs, stale } from '../freshness/inputs';
 import { fileUri, sameFile } from '../project/sourcePaths';
 import { storageIndexFileOf } from '../project/metadataFilePaths';
@@ -65,12 +65,16 @@ async function supplement<T>(reads: MetadataReadCache, project: ProjectRef, sour
 	revision: number, extra: readonly unknown[], parse: (text: string, check: () => void) => T, absent: T | undefined): Promise<T | undefined> {
 	const uri = fileUri(file);
 	const inputs = sourceInputs(project);
-	try { inputs.resolve(uri).admit(sourceKey); }
+	try {
+		const resolvedOwner = inputs.resolve(ownerUri);
+		resolvedOwner.admit(sourceKey);
+		if (!sameFile(resolvedOwner.file, owner)) { return undefined; }
+		if (owner !== file) { inputs.resolve(uri).admit(sourceKey); }
+	}
 	catch (error) {
 		if (error instanceof SourceDataError && !recoverable(error)) { throw error; }
 		return undefined;
 	}
-	const paths = inputs.paths.ownedUris();
 	const observed = reads.files(owner === file ? [owner] : [owner, file]);
 	const current = () => {
 		currentProject();
@@ -97,19 +101,22 @@ async function supplement<T>(reads: MetadataReadCache, project: ProjectRef, sour
 		checkCancellation(token);
 		return undefined;
 	}
-	const verifiedVersion = async (uri: string): Promise<string | null | undefined> => {
-		try { return await paths.saved(uri, sourceKey); }
+	const verifiedVersion = async (uri: string, required: boolean): Promise<string | null | undefined> => {
+		try {
+			const actual = await persistedVersion(uri, false, true);
+			if (required && actual === null) { stale(); }
+			return actual;
+		}
 		catch (error) {
-			if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return null; }
 			if (error instanceof SourceDataError && !recoverable(error)) { throw error; }
-			// A path outside the admitted source or unavailable stat is not a checked absence.
+			// An unreadable file is not a checked absence.
 			return undefined;
 		}
 	};
 	const assertVersion = async () => {
 		current();
-		const before = await verifiedVersion(ownerUri);
-		const sidecar = owner === file ? before : await verifiedVersion(uri);
+		const before = await verifiedVersion(ownerUri, true);
+		const sidecar = owner === file ? before : await verifiedVersion(uri, false);
 		current();
 		if (before === undefined || sidecar === undefined) { return false; }
 		if (before !== ownerVersion || sidecar !== version) { stale(); }

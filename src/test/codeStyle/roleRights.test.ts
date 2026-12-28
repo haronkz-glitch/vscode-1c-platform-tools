@@ -369,7 +369,6 @@ suite('Code Style: metadata.roleRights', () => {
 			const narrow = metadata.roleRights('Role.Test', { names: ['Delete'] });
 			assert.deepEqual(requests, [undefined, ['delete']]);
 			const [all, selected] = await Promise.all([full, narrow]).finally(calls.restore);
-			assert.equal(calls.roots(), 0);
 			assert.equal(calls.stat(target.metadata.objectFile), 0);
 			assert.equal(calls.stat(vscode.Uri.parse(rightsUri).fsPath), 1);
 			assert.ok(all.status === 'ready' && selected.status === 'ready');

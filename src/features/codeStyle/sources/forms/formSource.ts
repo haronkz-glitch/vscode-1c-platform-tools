@@ -2,6 +2,7 @@ import { selectFormParts } from '../../analysis/forms/formSelection';
 import type { FormSelection, FormPartsReply } from '../../contracts/form';
 import type { FileVersion } from '../../contracts/inputs';
 import { checkCancellation, SourceDataError } from '../../core/sourceError';
+import { persistedVersion } from '../../core/sourceVersion';
 import { bslSource } from '../project/sourceOwnership';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -25,7 +26,10 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 		const location = file && source && formAt(source,file);
 		if (!file || !source || !location || location.role !== 'module') { return; }
 		const files = [location.content, location.descriptor, location.module, source.entry];
-		const uris = files.map(fileUri);
+		const uris = files.map(file => {
+			paths.resolve(file).admit(source.key);
+			return fileUri(file);
+		});
 		const versions = await Promise.all(uris.map(uri => fileVersion(uri,{reason:'direct'}).catch(error => {
 			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
 			return undefined;
@@ -39,9 +43,8 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 		if (!form?.form || form.metadata?.schemaSupported === false) { return; }
 		if (form.metadata?.targetVersion !== versions[0] || form.metadata?.configurationVersion !== versions[3] ||
 			!sameFile(file, filePath(form.form.moduleUri,true) ?? '')) { stale(); }
-		const saved = paths.ownedUris();
 		const verify = async () => {
-			const current = await Promise.all(uris.map(uri => saved.saved(uri, source.key)));
+			const current = await Promise.all(uris.map(uri => persistedVersion(uri)));
 			if (current.some((v,i) => v !== versions[i])) { stale(); }
 		};
 		const model = await this.readFormModel(project,form,token).catch(error => {
@@ -73,7 +76,6 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 		const roots = paths.roots.filter(s => !filter || filter.has(s.key));
 		const allows = paths.walkChildren();
 		const partial = selection.files !== undefined || selection.targetKeys !== undefined;
-		let trusted: ReturnType<typeof paths.trustedRoots> | undefined;
 		const configurationVersion = (source: SourceRef) => {
 			let pending = versions.get(source.key);
 			if (!pending) {
@@ -102,15 +104,12 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 			if (requested && requested !== targetKey || seen.has(targetKey)) { return; }
 			seen.add(targetKey);
 			try {
-				if (partial) {
-					const trustedRoots = await (trusted ??= paths.trustedRoots());
-					const parent = trustedRoots.sources.find(s => s.source.key === source.key);
-					let real: string;
-					try { real = await ref.ownedPath(source, trustedRoots); }
-					catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return; } throw error; }
-					if (!parent || !sameFile(real, path.resolve(parent.real, path.relative(source.root, ref.file)))) { return; }
-				}
-				const [configVersion, targetVersion] = await Promise.all([configurationVersion(source), diskVersion(ref.file)]);
+				const targetVersion = await diskVersion(ref.file).catch(error => {
+					if (partial && (error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
+					throw error;
+				});
+				if (targetVersion === undefined) { return; }
+				const configVersion = await configurationVersion(source);
 				const target: TargetDescriptor = { projectKey: project.key, sourceKey: source.key, sourceKind: this.kind, targetKey,
 					uri: fileUri(ref.file), sourceVersion: targetVersion, sourceRoot: source.root, name: location.name, format: source.format,
 					metadata: { configurationFile: source.entry, objectFile: ref.file, targetVersion, configurationVersion: configVersion },

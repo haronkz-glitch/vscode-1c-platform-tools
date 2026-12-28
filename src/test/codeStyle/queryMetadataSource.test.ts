@@ -558,7 +558,6 @@ suite('Code Style: совместное чтение схем запросов',
 		const request = (target: TargetSources, name = h.name) => target.request({ kind: 'readQueryTable', name, full: true }, token, token);
 		const a = h.host(), b = h.host(), calls = sourceCalls();
 		const check = () => {
-			assert.strictEqual(calls.roots(), 0);
 			assert.deepStrictEqual(calls.stats(e.root), []);
 			assert.deepStrictEqual(files.map(calls.real), [0, 0, 0, 0]);
 			assert.deepStrictEqual(files.map(calls.last), [0, 0, 0, 0]);

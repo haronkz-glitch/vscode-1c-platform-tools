@@ -37,9 +37,9 @@ suite('Code Style #53: состав и связи', () => {
 		const host = new TargetSources(e.project, e.target, provider, () => 0, createConfigurationCache());
 		const calls = sourceCalls();
 		const read = provider.read;
-		const phases: number[] = [];
+		let reads = 0;
 		provider.read = async (...args) => {
-			phases.push(calls.roots());
+			reads++;
 			return read(...args);
 		};
 		try {
@@ -47,8 +47,7 @@ suite('Code Style #53: состав и связи', () => {
 				host['metadataConsumer']().fileVersion, token);
 			assert.ok(result.status === 'ready');
 			assert.deepEqual(result.objects.map(object => object.fullName), [a, b, c, d]);
-			assert.deepEqual(phases, [0, 0, 0]);
-			assert.equal(calls.roots(), 0);
+			assert.equal(reads, 3);
 			assert.deepEqual(registers.map(reg => calls.stat(filePath(reg.uri)!)), [0, 0, 1, 0]);
 		} finally { calls.restore(); }
 	});
@@ -62,13 +61,11 @@ suite('Code Style #53: состав и связи', () => {
 		const calls = sourceCalls();
 		try {
 			await provider.composition.readGroup(e.project, snapshot, snapshot.byKey.get(docs[0].targetKey)!, reader, token);
-			assert.equal(calls.roots(), 0);
 			assert.deepEqual(docs.map(doc => calls.stat(filePath(doc.uri)!)), [1, 1, 0]);
 			const other = host()['metadataConsumer']().fileVersion;
 			const incoming = () => provider.consumers.relations(e.project, e.target, a, relation, 'incoming', other, token);
 			calls.reset();
 			assert.equal((await incoming()).status, 'ready');
-			assert.equal(calls.roots(), 0);
 			assert.deepEqual(docs.map(doc => calls.stat(filePath(doc.uri)!)), [1, 1, 1]);
 			assert.equal(calls.stat(filePath(register.uri)!), 0);
 			calls.reset();

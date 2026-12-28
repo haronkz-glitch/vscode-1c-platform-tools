@@ -528,15 +528,15 @@ suite('Code Style: метаданные', () => {
 			const calls = sourceCalls();
 			const before: number[][] = [];
 			h.setRead(async () => {
-				before.push([calls.roots(), calls.stat(objectFile), calls.stat(configurationFile)]);
+				before.push([calls.stat(objectFile), calls.stat(configurationFile)]);
 				return { exitCode: 0, stdout: root ? '{"name":"Test","version":"1.0","usePurposes":[]}' : h.dto, stderr: '' };
 			});
 			try {
 				if (root) { await h.provider.readConfiguration(project, target, token); }
 				else { await h.provider.read(project, target, token); }
 				assert.strictEqual(layouts, 0);
-				assert.deepStrictEqual(before, [[0, 0, 0]]);
-				assert.deepStrictEqual([calls.roots(), calls.stat(objectFile), calls.stat(configurationFile)], [0, 0, 0]);
+				assert.deepStrictEqual(before, [[0, 0]]);
+				assert.deepStrictEqual([calls.stat(objectFile), calls.stat(configurationFile)], [0, 0]);
 			} finally { calls.restore(); }
 		}
 	});
@@ -550,7 +550,6 @@ suite('Code Style: метаданные', () => {
 		try {
 			const all = await h.provider.enumerate(e.project, {}, token);
 			assert.strictEqual(all.targets.length, 3);
-			assert.strictEqual(calls.roots(), 0);
 			assert.deepStrictEqual(calls.stats(e.root), []);
 			assert.ok(all.targets.find(item => item.metadata?.objectFile === second)?.metadata?.targetVersion);
 			assert.ok(all.targets.every(item => item.metadata?.configurationFile === config && item.metadata.configurationVersion));
@@ -902,14 +901,13 @@ suite('Code Style: метаданные', () => {
 				const object = String(h.calls.at(-1)?.params.objectXml);
 				const local = projects.sameFile(object, path.join(dir, 'CommonModules/Test.xml'));
 				const config = path.join(local ? dir : e.dir, 'Configuration.xml');
-				before.push([calls.roots(), calls.stat(object), calls.stat(config)]);
+				before.push([calls.stat(object), calls.stat(config)]);
 				const commonModule = local ? { objectBelonging: 'Adopted', server: false } : { server: true };
 				return { exitCode: 0, stderr: '', stdout: JSON.stringify({ ...common, commonModule }) };
 			});
 			const result = await host.request({ kind: 'readCommonModuleFlags' }, token, token, 'v');
 			assert.ok(result && 'flags' in result && result.flags?.server);
-			assert.deepStrictEqual(before, [[0, 1, 1], [0, 1, 1]]);
-			assert.equal(calls.roots(), 0);
+			assert.deepStrictEqual(before, [[1, 1], [1, 1]]);
 			for (const root of [dir, e.dir]) {
 				for (const file of ['Configuration.xml', 'CommonModules/Test.xml']) {
 					assert.equal(calls.real(path.join(root, file)), 0);
@@ -1365,11 +1363,6 @@ suite('Code Style: метаданные', () => {
 			const missing = path.join(nested, 'Forms', 'Missing.XML');
 			assert.strictEqual(scope.includes(nested, missing), true);
 			assert.strictEqual(scope.includes(e.dir, missing), false);
-			await fs.symlink(nested, path.join(e.dir, '.hidden-link'), process.platform === 'win32' ? 'junction' : 'dir');
-			assert.deepStrictEqual((await load()).versions, expected);
-			await fs.symlink(nested, path.join(e.dir, 'admitted-link'), process.platform === 'win32' ? 'junction' : 'dir');
-			await assert.rejects(load(), /состав дерева метаданных через ссылку: .*admitted-link/);
-			assert.strictEqual(reads, 1);
 		} finally { directories.mock.restore(); }
 	});
 	test('0030: ошибки дерева, unsupported и поздняя отмена не становятся пустым успехом', async () => {
