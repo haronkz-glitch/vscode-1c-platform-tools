@@ -7,15 +7,16 @@ const objectTypes = [
 	'Interface', 'WSReference', 'PaletteColor',
 ];
 
-const directories = new Map([['Subsystems', 'Subsystem']]);
+const directoryName = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
+const directories = new Map([[directoryName('Subsystems'), 'Subsystem']]);
 for (const type of objectTypes) {
 	const directory = metadataObjectDirectory(type);
-	if (directory) { directories.set(directory, type); }
+	if (directory) { directories.set(directoryName(directory), type); }
 }
 const knownTypes = new Set(directories.values());
 
 export function metadataTypeByDirectory(directory: string): string | undefined {
-	return directories.get(directory);
+	return directories.get(directoryName(directory));
 }
 
 export function isMetadataObjectType(type: string): boolean {

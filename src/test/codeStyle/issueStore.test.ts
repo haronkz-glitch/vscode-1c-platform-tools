@@ -364,6 +364,22 @@ suite('Code Style: хранилище', () => {
 		assert.deepStrictEqual(store.getIssues().map(i => i.id).sort(), ['display', 'fresh']);
 	});
 
+	test('#131 A2: отбор учитывает временный инвентарь вложенной подсистемы между снимками', async () => {
+		const { store, project, target } = e;
+		const file = path.join(e.dir, 'Subsystems/Sales/Subsystems/Orders/Ext/CommandInterface.xml');
+		const query = { kind: 'metadata' as const, project, file };
+		const pending = store.prepareSelection(query);
+		try {
+			assert.deepStrictEqual([...pending.resolve().uris], []);
+			const uris = ['Sales', 'Sales/Subsystems/Orders', 'Sales/Subsystems/Other']
+				.map(name => canonicalFileUri(fileUri(path.join(e.dir, 'Subsystems', name + '.xml'))));
+			const inventory = store.watchMetadataTargets(uris.map(uri => ({ ...target, uri, sourceKind: 'metadata' })));
+			inventory.dispose();
+			assert.deepStrictEqual(store.selectFiles(query).uris, new Set());
+			assert.deepStrictEqual(pending.result().uris, new Set(uris.slice(0, 2)));
+		} finally { pending.dispose(); }
+	});
+
 	test('Локальный список не подтверждается при смене ownership', async () => {
 		const { source, root, ticket, projection } = await observed();
 		const object = { kind: 'Catalog', name: 'Cars', fullName: 'Catalog.Cars', displayName: 'Справочник.Cars',

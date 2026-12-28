@@ -696,27 +696,10 @@ export class IssueStore implements vscode.Disposable {
 	applyVersions(files: readonly FileVersionFact[]) { this.freshness.applyVersions(files); }
 	private localVersions(effects: Map<string, FileEffect>, owners?: Selection) {
 		for (const uri of owners?.uris ?? []) {
-			if (!effects.has(uri) || effects.get(uri) === 'dependencies') { effects.set(uri, 'owner'); }
+			if (!effects.has(uri)) { effects.set(uri, 'owner'); }
+			else if (effects.get(uri) === 'dependencies') { effects.set(uri, 'file'); }
 		}
 		return this.freshness.issueVersions(effects);
-	}
-	invalidateOwners(files: readonly FileVersionFact[]) {
-		const result: AffectedPair[] = [];
-		const changes = new Changes();
-		for (const { uri, effect } of files) {
-			if (effect !== 'owner') { continue; }
-			for (const skip of [false, true]) {
-				for (const [id, pair] of this.freshness.forUri(uri, skip)) {
-					if (pair.stale || pair.uris.target !== uri &&
-						!pair.ticket.dependencies.some(dep => pair.uris.keys.get(dep.uri) === uri)) { continue; }
-					this.markStale(id, pair, changes, skip);
-					changes.projects.add(pair.ticket.projectKey);
-					result.push(affectedPair(pair.ticket, pair.uris.target));
-				}
-			}
-		}
-		if (changes.projects.size) { this.publish('invalidate', changes); }
-		return result;
 	}
 	beginSourceRead(root: string) { return this.freshness.beginSourceRead(root); }
 
@@ -738,8 +721,7 @@ export class IssueStore implements vscode.Disposable {
 		const confirm = (slice: InventorySlice, owners?: Selection, supplied?: readonly FileVersionFact[]) => {
 			const files = supplied ?? this.localVersions(new Map([[root, 'file']]), owners);
 			const assigned = files.find(f => f.uri === root)!;
-			return [...this.invalidateIndexed([root], 'file', undefined, this.freshness.confirmLists(root, readers, slice, assigned.fileGeneration)),
-				...this.invalidateOwners(files)];
+			return this.invalidateIndexed(files, undefined, this.freshness.confirmLists(root, readers, slice, assigned.fileGeneration));
 		};
 		confirm.kinds = [...kinds];
 		return confirm;
@@ -752,18 +734,16 @@ export class IssueStore implements vscode.Disposable {
 		return this.mutateFile(uri, dependenciesOnly ? 'dependencies' : 'file', owners);
 	}
 	invalidateInventory(rootUri: string): readonly AffectedPair[] {
-		return this.invalidateIndexed([canonicalFileUri(rootUri)], 'inventory');
+		return this.invalidateIndexed([{ uri: canonicalFileUri(rootUri), effect: 'inventory' }]);
 	}
 	removeUri(uri: string, owners?: Selection): readonly AffectedPair[] { return this.mutateFile(uri, 'remove', owners); }
 	mutateFile(raw: string, mode: 'file' | 'remove' | 'dependencies', owners?: Selection, change?: InventoryChange, supplied?: readonly FileVersionFact[]) {
 		const uri = canonicalFileUri(raw);
 		const files = supplied ?? this.localVersions(new Map([[uri, mode]]), owners);
-		const physical = files.find(file => file.uri === uri)!;
-		return [...this.invalidateIndexed([uri], physical.effect === 'owner' ? 'file' : physical.effect, change),
-			...this.invalidateOwners(files.filter(file => file.uri !== uri))];
+		return this.invalidateIndexed(files, change);
 	}
 	removeFiles(files: readonly FileVersionFact[]) {
-		return this.invalidateIndexed(files.map(file => file.uri), 'remove');
+		return this.invalidateIndexed(files);
 	}
 	removeDirectory(directoryUri: string, selection?: Selection): readonly AffectedPair[] | undefined {
 		const found = selection ?? this.selectFiles({ kind: 'directory', file: filePath(canonicalFileUri(directoryUri))! });
@@ -772,23 +752,24 @@ export class IssueStore implements vscode.Disposable {
 		return found.indexed || affected.length ? affected : undefined;
 	}
 
-	private invalidateIndexed(files: string[], mode: 'file' | 'remove' | 'dependencies' | 'inventory',
+	private invalidateIndexed(files: readonly { uri: string; effect: FileEffect | 'inventory' }[],
 		change?: InventoryChange, replacements?: ReadonlyMap<Basis, Basis>): readonly AffectedPair[] {
 		if (this.disposed) { return []; }
-		const deleted = mode === 'remove' ? new Set(files) : undefined;
+		const deleted = files.some(file => file.effect === 'remove')
+			? new Set(files.filter(file => file.effect === 'remove').map(file => file.uri)) : undefined;
 		const affected = new Map<string, AffectedPair>();
 		const changes = new Changes(), removed = new Changes();
-		for (const uri of files) {
-			if (deleted) {
+		for (const { uri, effect } of files) {
+			if (deleted && effect === 'remove') {
 				for (const pair of this.freshness.setDirtyFile(uri, false)) {
 					if (!deleted.has(pair.targetUri)) { affected.set(pairKey(pair.projectKey, pair.ruleId, pair.targetKey), pair); }
 				}
 			}
 			for (const skip of [false, true]) {
-				const selected = this.freshness.affected(uri, skip, mode);
-				if (change) { selected.push(...this.freshness.inventoryAffected(change, skip)); }
+				const selected = this.freshness.affected(uri, skip, effect);
+				if (change && effect !== 'owner') { selected.push(...this.freshness.inventoryAffected(change, skip)); }
 				for (const [id, pair] of selected) {
-					const replacement = replacements?.get(pair);
+					const replacement = effect === 'owner' ? undefined : replacements?.get(pair);
 					if (replacement) {
 						this.freshness.replace(id, skip, pair, replacement);
 						if (!skip) { this.results.replaceBasis(id, replacement);this.observeControl(replacement.ticket.projectKey); }
@@ -811,7 +792,7 @@ export class IssueStore implements vscode.Disposable {
 				}
 			}
 		}
-		if (mode !== 'inventory' || affected.size) { this.publish('invalidate', changes); }
+		if (files[0]?.effect !== 'inventory' || affected.size) { this.publish('invalidate', changes); }
 		if (deleted) { this.publish('remove', removed); }
 		return [...affected.values()];
 	}

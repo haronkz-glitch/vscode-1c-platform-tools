@@ -147,7 +147,7 @@ suite('Code Style #51: выборка реквизитов', () => {
 			const check = async (expected?: string) => {
 				const target = { ...e.target };
 				const inputs = new TargetInputs(e.project, target, () => 0);
-				const version = (uri: string) => persistedVersion(inputs.resolve(uri, target.sourceKey).uri);
+				const version = (uri: string) => inputs.file(inputs.resolve(uri, target.sourceKey)).version;
 				const read = (member: boolean) => metadata.queryMetadata.read(e.project, target, ['Catalog', 'Номенклатура'],
 					version, token, {}, member);
 				const table = await read(false);

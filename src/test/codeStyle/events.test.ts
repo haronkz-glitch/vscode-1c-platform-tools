@@ -1301,7 +1301,8 @@ suite('Code Style: события', () => {
 		const related = vscode.Uri.file(await e.write('Notes/input.json')), parent = vscode.Uri.joinPath(related, '..');
 		const release = e.store.retainInput(e.project.key, identity.canonicalFileUri(related.toString()));
 		try {
-			deleted.fire(parent); await settle();
+			const first = events['deleted'](parent);
+			await Promise.all([first, events['deleted'](parent)]);
 			const removed = e.store.fileGeneration(related.toString());
 			assert.equal(removed, 1);
 			deleted.fire(parent); await settle();
@@ -1311,6 +1312,24 @@ suite('Code Style: события', () => {
 			deleted.fire(parent); await settle();
 			assert.equal(e.store.fileGeneration(related.toString()), recreated + 1);
 		} finally { release(); }
+	});
+	test('#131: ошибка чтения Content.xml отзывает BSL-пару по описанию владельца', async () => {
+		const owner = identity.canonicalFileUri(projects.fileUri(await e.write('ExchangePlans/Sync.xml')));
+		const side = vscode.Uri.file(await e.write('ExchangePlans/Sync/Ext/Content.xml'));
+		const dependency = { uri: owner, version: await persistedVersion(owner), generation: 0 };
+		assert.ok(await e.store.commit(withFacts({ ...await e.ticket(), dependencies: [dependency] }), [e.issue()]));
+		assert.ok(await e.store.commit(await e.ticket(2, 'test-b'), [e.issue('independent', 'test-b')]));
+		Object.assign(events, { modes: { isChanges: () => true, inventoryIncludes: () => true, signal: () => false } });
+		unreadable = true;
+		await events['changedFile'](side);
+		assert.equal(fingerprints, 1);
+		assert.deepStrictEqual([side.toString(), owner].map(uri => e.store.fileGeneration(uri)), [1, 1]);
+		assert.deepStrictEqual(e.store.getIssues().map(issue => issue.id), ['independent']);
+		assert.deepStrictEqual(scopes, []);
+		unreadable = false;
+		await events['changedFile'](side);
+		assert.deepStrictEqual(scopes, [[e.root, e.target.sourceKey, 'metadata'],
+			[e.root, [{ ruleId: 'test-a', targetKey: e.target.targetKey }], e.target.sourceKey]]);
 	});
 	test('0058: та же версия после ошибки чтения повторно назначает зависимую пару', async () => {
 		const uri = vscode.Uri.file(await e.write('settings.json', '{}'));

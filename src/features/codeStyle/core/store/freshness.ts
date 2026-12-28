@@ -525,9 +525,12 @@ export class Freshness {
 		return this.ordered((skip ? this.inputs.skippedByUri : this.inputs.byUri).get(uri) ?? [], skip);
 	}
 
-	affected(uri: string, skip: boolean, mode: 'file' | 'remove' | 'dependencies' | 'inventory') {
+	affected(uri: string, skip: boolean, mode: FileEffect | 'inventory') {
 		return this.forUri(uri, skip).filter(([, { ticket, uris }]) => {
 			if (mode === 'inventory') { return ticket.dependencies.some(dep => dep.inventory && uris.keys.get(dep.uri) === uri); }
+			if (mode === 'owner') {
+				return uris.target === uri || ticket.dependencies.some(dep => uris.keys.get(dep.uri) === uri);
+			}
 			if (mode === 'dependencies') {
 				return uris.target !== uri && ticket.dependencies.some(dep => uris.keys.get(dep.uri) === uri);
 			}
@@ -608,19 +611,17 @@ export class Freshness {
 		if (query.kind === 'directory') {
 			for (const uri of this.dirtyFiles) { if (selector.matches(uri)) { selector.add(uri); } }
 		}
-		for (const items of [this.bases, this.skipped]) {
-			for (const { uris, ticket } of items.values()) {
-				if (selector.matches(uris.target, ticket.target)) {
-					selector.add(uris.target, ticket.projectKey, true);
-				}
-				if (query.kind === 'directory') {
-					for (const uri of uris.indexed) {
-						if (selector.matches(uri)) { selector.add(uri, ticket.projectKey, true); }
-					}
-				} else {
-					for (const dep of ticket.dependencies) {
-						const uri = uris.keys.get(dep.uri)!;
-						if (selector.matches(uri)) { selector.add(uri, ticket.projectKey, true); }
+		// Test each indexed path once, even when thousands of BSL pairs read the same descriptor.
+		for (const [index, items] of [[this.inputs.byUri, this.bases], [this.inputs.skippedByUri, this.skipped]] as const) {
+			for (const [uri, ids] of index) {
+				if (query.kind === 'metadata' && !/\.(xml|mdo)$/i.test(uri)) { continue; }
+				const input = selector.matches(uri);
+				if (!input && query.kind === 'directory') { continue; }
+				for (const id of ids) {
+					const { uris, ticket } = items.get(id)!;
+					if (query.kind === 'directory' || uris.target === uri && selector.matches(uri, ticket.target) ||
+						input && ticket.dependencies.some(dep => uris.keys.get(dep.uri) === uri)) {
+						selector.add(uri, ticket.projectKey, true);
 					}
 				}
 			}

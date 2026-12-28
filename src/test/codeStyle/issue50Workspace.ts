@@ -7,6 +7,7 @@ import * as json from '../../features/codeStyle/actions/json';
 import { projectKeyOf } from '../../features/codeStyle/core/identity';
 import type { ScanResult } from '../../features/codeStyle/core/types';
 import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
+import { builtinRules } from '../../features/codeStyle/rules/registerRules';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { UserRuleLoader } from '../../features/codeStyle/userRules/userRuleLoader';
 import { UserRuleStorage } from '../../features/codeStyle/userRules/userRuleStorage';
@@ -55,7 +56,8 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 	const e = await environment();
 	const root = e.dir;
 	const project = projectKeyOf(root);
-	const context = createMockExtensionContext(root, e.root);
+	// Keep the inventory cache outside the watched configuration.
+	const context = createMockExtensionContext(e.root, e.root);
 	const cfg = vscode.workspace.getConfiguration('1c-platform-tools');
 	const auto = 'codeStyle.scanOnSave', projectRules = 'codeStyle.projectRules';
 	const previous = [auto, projectRules].map(key => cfg.inspect(key)?.globalValue);
@@ -72,13 +74,12 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 	let loader: UserRuleLoader | undefined;
 	let commands: vscode.Disposable | undefined;
 	let folderAdded = false;
-	const runtime = metadataRuntime(root, jar);
+	const runtime = metadataRuntime(root, jar, ...vscode.workspace.workspaceFolders!.map(folder => folder.uri.fsPath));
 	try {
-		const { link } = await configurationWithSecondDocument(root);
+		const { file: descriptor, link } = await configurationWithSecondDocument(root);
 		const text = queryModule(`ВЫБРАТЬ\nДвижения.Регистратор.Организация КАК Поле\nИЗ ${issue50Register} КАК Движения\nУПОРЯДОЧИТЬ ПО Поле`);
 		const file = vscode.Uri.file(await e.write('CommonModules/ПроверкиЗапросов/Ext/Module.bsl', text));
-		const disabled = Object.fromEntries(['common-module-type', 'db-object-anyref-type', 'db-object-ref-non-ref-type']
-			.map(name => [name, { enabled: false }]));
+		const disabled = Object.fromEntries(builtinRules.map(rule => [rule.id, { enabled: false }]));
 		await setting(auto, true);
 		await setting(projectRules, { [project]: disabled });
 		await update(0, { uri: vscode.Uri.file(root) });
@@ -99,6 +100,9 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 			assert.equal((await loader.importScript(vscode.Uri.file(fixturePath('..', '..', '..', 'user-rules', rule + '.js')))).status, 'added');
 		}
 		await service['events']['projects'].ready;
+		// Deliver only the descriptor saves below, not delayed creation events from fixture setup.
+		service['events'].knownProject(project)!.watchers?.dispose();
+		service['scheduler'].cancelProject(project, true);
 		const full = async () => {
 			const result = await service!.scanProject(root, rules);
 			assert.equal(result.status, 'completed', JSON.stringify({ status: result.status, errors: result.errors.slice(0, 3) }));
@@ -133,6 +137,7 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 			});
 			try {
 				await link(posting);
+				await service!['events']['changedFile'](vscode.Uri.file(descriptor), false, true);
 				const result = await matched.promise;
 				assert.equal(result.status, 'completed', JSON.stringify(result.errors));
 				assert.equal(result.actualTargets.length, 1);
@@ -168,7 +173,7 @@ export async function verifyCompositeRuleWorkspace(jar: string) {
 		commands?.dispose();
 		tree?.dispose();
 		loader?.dispose();
-		service?.dispose();
+		await service?.dispose();
 		if (folderAdded) { await update(1); }
 		runtime.mock.restore();
 		await Promise.all([setting(auto, previous[0]), setting(projectRules, previous[1])]);

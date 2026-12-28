@@ -277,6 +277,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		this.fileWork.add(work);
 		const release = 'hold' in this.store && this.store.hold(projects, uri.fsPath, directory);
 		try { await this.readChangedFile(uri, id, created, written, roles); }
+		catch (error) { log.error('Не удалось обработать изменение Code Style: ' + String(error)); }
 		finally { this.fileWork.delete(work); if (release) { release(); } }
 	}
 	private async readChangedFile(uri: vscode.Uri, id: string, created: boolean, written: boolean,
@@ -457,15 +458,17 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (!known || !this.modes?.signal(known.project.key, id, schedule, uri.fsPath)) { schedule(); }
 		} catch (error) {
 			if (this.disposed || this.reads.get(id) !== read) { return; }
-			if (!readingSource) {
-				// File events are fire-and-forget. Report a processing failure without replaying its facts.
-				log.error('Не удалось обработать изменение Code Style: ' + String(error));
-				return;
-			}
+			if (!readingSource) { throw error; }
 			if (read.created && known && this.modes?.isChanges(known.project.key) &&
 				error instanceof SourceDataError && error.code === 'unsupportedSource') {
 				await this.changedDirectory(uri, known);
 				return;
+			}
+			// An unreadable sidecar also invalidates proofs based on its owner.
+			if (selection && stillActive()) {
+				await selection.resolve();
+				if (this.disposed || this.reads.get(id) !== read) { return; }
+				if (known && this.modes?.isChanges(known.project.key)) { owners = selection.result(); }
 			}
 			const active = stillActive();
 			if (!active && !data && !this.store.tracksUri(id)) { return; }
