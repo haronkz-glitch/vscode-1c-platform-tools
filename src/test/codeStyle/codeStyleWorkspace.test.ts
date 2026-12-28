@@ -806,7 +806,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 			}
 			await set('codeStyle.scanOnSave', true);
 			for (const fixture of [a, b]) {
-				const result = await wait('Первичная проверка ' + fixture.root, service.scanProject(fixture.root));
+				const result: ScanResult = await wait('Первичная проверка ' + fixture.root, service.scanProject(fixture.root));
 				assert.equal(result.status, 'completed', JSON.stringify({ errors: result.errors, pairs: result.pairs }));
 			}
 			const unaffected = await ready(b.project.key);
