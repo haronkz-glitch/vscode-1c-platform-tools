@@ -1,11 +1,11 @@
+import { FileSelector, type Selector } from './fileSelection';
+import { applyFileFacts, issueFileFacts, type FileVersionFact, type FileEffect } from './fileFacts';
 import { gitCoverage, isGitError } from '../gitCoverage';
 import type { ScanResult } from '../types';
 import { compareText } from '../identity';
 import { gitBranch } from '../checkScope';
-import { filePath } from '../../sources/project/sourcePaths';
 import type * as vscode from 'vscode';
 import { isDeepStrictEqual } from 'node:util';
-import { sameOrUnder } from '../../../../shared/projectLayout';
 import type { InventoryChange, InventorySlice, ListProjection } from '../../contracts/inputs';
 import type { TargetDescriptor, ProjectRef } from '../../contracts/targets';
 import { canonicalFileUri } from '../identity';
@@ -118,6 +118,7 @@ export class Freshness {
 	private readonly preservedTargetGeneration = new Map<string, number>();
 	private readonly projectEpoch = new Map<string, number>();
 	private readonly checkScopes = new Map<string, CheckScope>();
+	private readonly resolving = new Set<FileSelector>();
 	private readonly metadataInventories = new Set<readonly TargetDescriptor[]>();
 	private readonly active = new Map<string, Map<string, { count: number }>>();
 	private readonly dirtyFiles = new Set<string>();
@@ -133,7 +134,7 @@ export class Freshness {
 
 
 	publish?: (change: { type: 'remove'; key: string; sources?: readonly string[]; project: boolean } |
-		{ type: 'generation'; uri: string; generation: number } |
+		{ type: 'generations'; files: readonly FileVersionFact[] } |
 		{ type: 'revision'; key: string; revision: number }) => void;
 
 	constructor(private readonly definitionRevision?: (id: string) => number | undefined) {}
@@ -224,6 +225,7 @@ export class Freshness {
 	checkScope(key: string): CheckScope { return this.checkScopes.get(key) ?? { mode: 'all', revision: 0 }; }
 	watchMetadataTargets(targets: readonly TargetDescriptor[]): vscode.Disposable {
 		this.metadataInventories.add(targets);
+		for (const selector of this.resolving) { for (const target of targets) { selector.target(target); } }
 		return { dispose: () => this.metadataInventories.delete(targets) };
 	}
 
@@ -257,6 +259,7 @@ export class Freshness {
 		let reader = projects.get(projectKey);
 		if (!reader) { projects.set(projectKey, reader = { count: 0 }); }
 		reader.count++;
+		for (const selector of this.resolving) { selector.input(uri, projectKey); }
 		let released = false;
 		return () => {
 			if (released || this.active.get(uri)?.get(projectKey) !== reader) { return; }
@@ -552,13 +555,13 @@ export class Freshness {
 		return readers;
 	}
 
-	confirmLists(root: string, readers: ReturnType<Freshness['listReaders']>, slice: InventorySlice) {
+	confirmLists(root: string, readers: ReturnType<Freshness['listReaders']>, slice: InventorySlice, generation: number) {
 		const compare = compareLists(slice);
 		const replacements = new Map<Basis, Basis>();
 		for (const [before, { sequence, lists }] of readers) {
 			if (before.lastSequence !== sequence || before.stale || !lists.every(compare)) { continue; }
 			const dependencies = before.ticket.dependencies.map(dep => before.uris.keys.get(dep.uri) !== root ? dep :
-				{ ...dep, version: slice.version, generation: this.fileGenerationForKey(root) + 1 });
+				{ ...dep, version: slice.version, generation });
 			const projections = before.projections?.map(list => lists.includes(list) ? compare(list)! : list);
 			const ticket = { ...before.ticket, inventoryGeneration: this.inventoryRevision(before.ticket.projectKey), dependencies };
 			replacements.set(before, { ...before, ticket, projections });
@@ -590,36 +593,55 @@ export class Freshness {
 		return selected;
 	}
 
-	directory(directory: string): string[] {
-		const uris = new Set([...this.inputs.byUri.keys(), ...this.inputs.skippedByUri.keys(), ...this.active.keys(), ...this.dirtyFiles]);
-		return [...uris].filter(uri => sameOrUnder(filePath(uri)!, directory));
+	issueVersions(effects: ReadonlyMap<string, FileEffect>) {
+		const files = issueFileFacts({ generation: this.generation, preservedTargetGeneration: this.preservedTargetGeneration }, effects);
+		this.publish?.({ type: 'generations', files });
+		return files;
 	}
-
-	bumpFile(uri: string, dependenciesOnly = false): void {
-		if (dependenciesOnly) { this.preservedTargetGeneration.set(uri, this.targetGenerationForKey(uri)); }
-		else { this.preservedTargetGeneration.delete(uri); }
-		const generation = this.fileGenerationForKey(uri) + 1;
-		this.generation.set(uri, generation);
-		this.publish?.({ type: 'generation', uri, generation });
+	applyVersions(files: readonly FileVersionFact[]) {
+		applyFileFacts({ generation: this.generation, preservedTargetGeneration: this.preservedTargetGeneration }, files);
 	}
-
-	metadataFiles(project: ProjectRef, file: string): Set<string> {
-		const changed = new ChangedTargets(project, [{ path: file, exists: true }]);
-		const targets = new Set<string>();
-		for (const inventory of this.metadataInventories) {
-			for (const target of inventory) {
-				if (target.projectKey === project.key && changed.allows(target)) { targets.add(canonicalFileUri(target.uri)); }
-			}
+	selectFiles(query: Selector) {
+		const selector = new FileSelector(query);
+		for (const inventory of this.metadataInventories) { for (const target of inventory) { selector.target(target); } }
+		for (const [uri, projects] of this.active) { for (const project of projects.keys()) { selector.input(uri, project); } }
+		if (query.kind === 'directory') {
+			for (const uri of this.dirtyFiles) { if (selector.matches(uri)) { selector.add(uri); } }
 		}
 		for (const items of [this.bases, this.skipped]) {
-			for (const { ticket, uris } of items.values()) {
-				const { target } = ticket;
-				if (target.projectKey === project.key && target.sourceKind === 'metadata' && changed.allows(target)) {
-					targets.add(uris.target);
+			for (const { uris, ticket } of items.values()) {
+				if (selector.matches(uris.target, ticket.target)) {
+					selector.add(uris.target, ticket.projectKey); selector.found.indexed = true;
+				}
+				if (query.kind === 'directory') {
+					for (const uri of uris.indexed) {
+						if (selector.matches(uri)) { selector.add(uri, ticket.projectKey); selector.found.indexed = true; }
+					}
+				} else {
+					for (const dep of ticket.dependencies) {
+						const uri = uris.keys.get(dep.uri)!;
+						if (selector.matches(uri)) { selector.add(uri, ticket.projectKey); selector.found.indexed = true; }
+					}
 				}
 			}
 		}
-		return targets;
+		// A proven owner may also be read by a different live scope; locations alone do not count.
+		for (const uri of selector.found.uris) {
+			for (const project of this.active.get(uri)?.keys() ?? []) { selector.found.projects.add(project); }
+			for (const skip of [false, true]) {
+				for (const [, { ticket, uris }] of this.forUri(uri, skip)) {
+					if (uris.target === uri || ticket.dependencies.some(dep => uris.keys.get(dep.uri) === uri)) {
+						selector.found.projects.add(ticket.projectKey);
+					}
+				}
+			}
+		}
+		return selector;
+	}
+	watchFileSelection(query: Selector) {
+		const selector = this.selectFiles(query);
+		this.resolving.add(selector);
+		return { found: selector.found, dispose: () => this.resolving.delete(selector) };
 	}
 
 	tracksUri(uri: string): boolean {

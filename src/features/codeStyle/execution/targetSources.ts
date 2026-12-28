@@ -439,6 +439,7 @@ export class TargetSources {
 		}
 		const used = this.usedInputs(pair, false);
 		projections.push(...used.projections);
+		await this.inputs.checked(used.uris);
 		return [...used.uris].sort(compareText).map(uri => {
 			const file = this.inputs.files.get(uri);
 			if (file?.value === undefined) { throw new SourceDataError('workerFailed', 'Worker вернул неизвестную зависимость.'); }

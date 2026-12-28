@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { objectDirectoryOf, objectFile } from '../../../../shared/objectPaths';
+import { objectDirectoryOf, objectFile, nestedSubsystemFileOf } from '../../../../shared/objectPaths';
 import { objectFileInDirectory } from './objectFileInDirectory';
 import { roleRightsFileOf } from '../metadata/rights/roleRightsPath';
 import { metadataTypeByDirectory } from './metadataObjectTypes';
@@ -66,4 +66,19 @@ export function isInventoryDescriptor(source: SourceRef, file: string): boolean 
 	if (!metadataTypeByDirectory(directory)) { return false; }
 	const name = path.basename(file, path.extname(file));
 	return sameFile(path.join(source.root, objectFileInDirectory(source.format, directory, name)), file);
+}
+
+/** Recognize a retained dependency as an actual metadata descriptor, without a directory read. */
+export function isObjectDescription(source: SourceRef, file: string): boolean {
+	if (sameFile(source.entry, file) || isInventoryDescriptor(source, file)) { return true; }
+	const parts = path.relative(source.root, file).split(path.sep);
+	if (parts[0].toLowerCase() !== 'subsystems' || parts.length < 4) { return false; }
+	let entry = path.join(source.root, objectFileInDirectory(source.format, parts[0], parts[1]));
+	for (let i = 2; i + 1 < parts.length && parts[i].toLowerCase() === 'subsystems'; i += 2) {
+		const part = parts[i + 1];
+		const name = source.format === 'designer' && i + 2 === parts.length ? path.basename(part, path.extname(part)) : part;
+		entry = nestedSubsystemFileOf(entry, name);
+		if (sameFile(entry, file)) { return true; }
+	}
+	return false;
 }

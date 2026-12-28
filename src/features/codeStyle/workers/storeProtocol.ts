@@ -97,7 +97,7 @@ const updateMethods = [
 	'removeRule', 'removeProject', 'bumpInventory', 'setDirtyKind',
 	'setDirtyFile', 'invalidateDescriptor', 'invalidateUri', 'invalidateInventory',
 	'removeUri', 'removeDirectory', 'invalidateFileCoverage', 'invalidateSourceCoverage',
-	'invalidateMetadataFile', 'applyCoverageInventory', 'confirmCoverageResolution', 'reconcileFull',
+	'applyCoverageInventory', 'confirmCoverageResolution', 'reconcileFull',
 	'invalidateBslRetryInput', 'recordScan',
 ] as const;
 export type StoreUpdate = typeof updateMethods[number];

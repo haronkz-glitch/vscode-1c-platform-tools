@@ -1,3 +1,4 @@
+import { stale } from './inputs';
 import type { FileVersion, ListProjection, Usage } from '../../contracts/inputs';
 import type { TargetInputs } from './inputs';
 import { compareText } from '../../core/stableIdentity';
@@ -57,7 +58,10 @@ export class InputGroup {
 			this.uris.add(uri);
 			if (this.inputs && group.inputs && group.inputs !== this.inputs) {
 				const file = group.inputs.files.get(uri);
-				if (file?.value !== undefined) { this.inputs.known(uri, file.value); }
+				if (file?.value !== undefined) {
+					if (this.inputs.capture(uri) !== file.generation) { stale(); }
+					this.inputs.known(uri, file.value);
+				}
 			}
 		}
 		for (const [uri, reasons] of group.reasons) {

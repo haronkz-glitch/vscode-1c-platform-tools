@@ -452,9 +452,9 @@ export class CodeStyleService implements vscode.Disposable {
 			try {
 				const result = await store.inspect(key, facts, revision, page, Math.max(1, deadline - performance.now()));
 				if (revision && result.revision && result.revision !== revision) { return error(true); }
-				if (store.available && version === store.version(key) && (result.status !== 'pending' || performance.now() >= deadline)) {
+				if (store.currentVersion(key, version) && (result.status !== 'pending' || performance.now() >= deadline)) {
 					if (result.status === 'ready' && !page) {
-						return { ...result, isCurrent: () => store.available && version === store.version(key) &&
+						return { ...result, isCurrent: () => store.currentVersion(key, version) &&
 							!this.events.isRefreshing(key) && !this.events.isReadingFile(key) && !this.scheduler.hasWork(key) &&
 							!this.settings.isApplying(key) && !this.modes.readiness(key).working };
 					}

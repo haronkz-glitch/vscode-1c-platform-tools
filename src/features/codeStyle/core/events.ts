@@ -1,3 +1,4 @@
+import type { Selection } from './store/fileSelection';
 import type { SliceLookup } from '../workers/dataProtocol';
 import { lstat } from 'node:fs/promises';
 import { formAt, contentName } from '../sources/forms/formPaths';
@@ -39,6 +40,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			return fact && fact.sequence > start ? fact.version : undefined;
 		};
 	}
+	private readonly deleting = new Map<string, Set<string>>();
 	private readonly existence = new Map<string, boolean | 'created'>();
 	private readonly reads = new Map<string, { created: boolean; wasDeleted: boolean; inventoryBumped: boolean; written: boolean }>();
 	private readonly fileWork = new Set<{ uri: string; path: string; projects: Set<string>; unresolved: boolean; layout: boolean }>();
@@ -50,7 +52,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		private readonly store: import('../workers/storeClient').StoreClient | EventProjectStore & Pick<IssueStore, 'onDidChangeBeforeCommit' | 'tracksUri' | 'sourceScope' | 'invalidateUri' | 'invalidateFileCoverage' |
 			'applyFileChange' | 'inventoryRevision' | 'invalidateDescriptor' | 'beginSourceRead' | 'setDirtyKind' | 'setDirtyFile' | 'isDirtyFile' | 'rootConfirmation' | 'needsInventory' |
 			'trackedProjects' | 'invalidateInventory' | 'knownSourceVersion' | 'bumpInventory' | 'invalidateSourceCoverage' |
-			'invalidateMetadataFile' | 'checkScope' | 'removeUri' | 'removeDirectory'>,
+			'prepareSelection' | 'checkScope' | 'removeUri' | 'removeDirectory'>,
 		private readonly scheduler: ScanScheduler,
 		onSettingsChanged: (event: SettingsChangedEvent) => void,
 		private readonly modes?: CheckModeProjects,
@@ -169,7 +171,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		return affected.filter(pair => !(pair.sourceKey === owner.key && pair.sourceKind === 'form' && pair.targetUri === form.uri));
 	}
 	private markDirty(id: string, known: KnownProject | undefined, file: string, roles: ReturnType<CodeStyleEvents['fileRoles']>): void {
-		const release = 'hold' in this.store && this.store.hold(new Set(known ? [known.project.key] : this.store.trackedProjects(id)));
+		const release = 'hold' in this.store && this.store.hold(new Set(known ? [known.project.key] : this.store.trackedProjects(id)), file);
 		try { this.invalidateDirty(id, known, file, roles); }
 		finally { if (release) { release(); } }
 	}
@@ -245,6 +247,11 @@ export class CodeStyleEvents implements vscode.Disposable {
 	}
 	private async changedFile(uri: vscode.Uri, created = false, written = false): Promise<void> {
 		if (this.disposed || uri.scheme !== 'file') { return; }
+		const changed = canonicalFileUri(uri.toString());
+		this.deleting.delete(changed);
+		for (const [root, survivors] of this.deleting) {
+			if (sameOrUnder(uri.fsPath, vscode.Uri.parse(root).fsPath)) { survivors.add(uri.fsPath); }
+		}
 		this.readInputChanged?.(uri.fsPath, created);
 		const id = canonicalFileUri(uri.toString());
 		if (!this.rules.list().length) { this.clearDirty(id); return; }
@@ -261,7 +268,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		}
 		const work = { uri: id, path: uri.fsPath, projects, layout, unresolved: !known && !!this.projects.ready && !this.projects.known.size };
 		this.fileWork.add(work);
-		const release = 'hold' in this.store && this.store.hold(projects);
+		const release = 'hold' in this.store && this.store.hold(projects, uri.fsPath, directory);
 		try { await this.readChangedFile(uri, id, created, written, roles); }
 		finally { this.fileWork.delete(work); if (release) { release(); } }
 	}
@@ -294,12 +301,13 @@ export class CodeStyleEvents implements vscode.Disposable {
 		const generation = owner ? this.store.sourceScope.snapshot(owner.projectKey).generation(owner.key) : 0;
 		const stillActive = (): boolean => !!owner && this.projects.owner(uri.fsPath) === known &&
 			this.store.sourceScope.snapshot(owner.projectKey).current(owner.key, generation);
+		let owners: Selection | undefined;
 		const invalidate = (active: boolean): readonly AffectedPair[] => {
 			const outdated = !active && !!(owner || this.fileRoles(this.projects.owner(uri.fsPath), uri.fsPath).target);
 			if (!outdated) { this.scheduler.cancelForFile(id); }
-			if (change) { return this.store.invalidateDescriptor(id, change, outdated ? 'dependencies' : 'file'); }
-			if (confirm && slice) { return confirm(slice); }
-			return this.store.invalidateUri(id, outdated);
+			if (change) { return this.store.invalidateDescriptor(id, change, outdated ? 'dependencies' : 'file', active ? owners : undefined); }
+			if (confirm && slice) { return confirm(slice, owners); }
+			return this.store.invalidateUri(id, outdated, active ? owners : undefined);
 		};
 		if (!kind && !this.store.tracksUri(id)) {
 			this.clearDirty(id);
@@ -326,6 +334,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 		const read = { created: firstCreate || previous?.created === true, wasDeleted, inventoryBumped,
 			written: written || previous?.written === true };
 		this.reads.set(id, read);
+		const selection = known && kind === 'metadata' && !descriptor && this.modes?.isChanges(known.project.key)
+			? this.store.prepareSelection({ kind: 'metadata', project: known.project, file: uri.fsPath }) : undefined;
 		let readingSource = true;
 		try {
 			const [version, linkedForm] = await Promise.all([fileFingerprint(uri.fsPath), this.formForModule(known, owner, uri.fsPath)]);
@@ -377,6 +387,13 @@ export class CodeStyleEvents implements vscode.Disposable {
 				if (this.disposed || this.reads.get(id) !== read) { return; }
 				active = stillActive();
 			}
+			if (selection && active) {
+				await selection.resolve();
+				owners = selection.result();
+				if (this.disposed || this.reads.get(id) !== read) { return; }
+				active = stillActive();
+				if (!active || !known || !this.modes?.isChanges(known.project.key)) { owners = undefined; confirm = undefined; }
+			}
 			const sequence = ++this.sequence;
 			this.versions.set(id, { version, sequence });
 			const gitMode = known && this.modes?.isChanges(known.project.key);
@@ -388,7 +405,6 @@ export class CodeStyleEvents implements vscode.Disposable {
 					}
 				}
 				const affected = [...this.clearDirty(id), ...invalidate(active)].filter(item => item.targetUri !== id);
-				if (known && kind === 'metadata' && active && gitMode && !descriptor) { this.store.invalidateMetadataFile(known.project, uri.fsPath); }
 				return affected;
 			});
 			const update = known && kind === 'bsl' && active && owner && !gitMode && !created && !read.created && !wasDeleted
@@ -468,6 +484,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 			});
 			log.warn('Изменённый файл недоступен: ' + uri.fsPath + ': ' + String(error));
 		} finally {
+			selection?.dispose();
 			if (finish) { finish(); }
 			if (this.reads.get(id) === read) { this.reads.delete(id); }
 		}
@@ -475,11 +492,16 @@ export class CodeStyleEvents implements vscode.Disposable {
 	private async deleted(uri: vscode.Uri): Promise<void> {
 		if (this.disposed || uri.scheme !== 'file') { return; }
 		const known = this.projects.owner(uri.fsPath);
-		const release = 'hold' in this.store && this.store.hold(new Set(known ? [known.project.key] : []));
-		try { await this.applyDeletion(uri); }
-		finally { if (release) { release(); } }
+		const release = 'hold' in this.store && this.store.hold(new Set(known ? [known.project.key] : []), uri.fsPath, true);
+		const id = canonicalFileUri(uri.toString());
+		if (this.deleting.has(id)) { if (release) { release(); } return; }
+		const identity = new Set<string>();
+		this.deleting.set(id, identity);
+		try { await this.applyDeletion(uri, identity, () => this.deleting.get(id) === identity); }
+		catch (error) { log.error('Не удалось обработать удаление Code Style: ' + String(error)); }
+		finally { if (this.deleting.get(id) === identity) { this.deleting.delete(id); } if (release) { release(); } }
 	}
-	private async applyDeletion(uri: vscode.Uri): Promise<void> {
+	private async applyDeletion(uri: vscode.Uri, survivors: Set<string>, currentDeletion: () => boolean): Promise<void> {
 		if (this.disposed || uri.scheme !== 'file') { return; }
 		this.readInputChanged?.(uri.fsPath, true);
 		const id = canonicalFileUri(uri.toString());
@@ -507,64 +529,75 @@ export class CodeStyleEvents implements vscode.Disposable {
 			if (known && (data || kind && !role && (descriptor || this.modes?.inventoryIncludes(known.project.key, uri.fsPath) !== false))) {
 				this.store.bumpInventory(known.project.key);
 			}
-			const generation = data && change ? this.store.sourceScope.snapshot(data.projectKey).generation(data.key) : undefined;
-			let revision: number | undefined;
-			if (known?.kinds.length && data && change && this.refine) {
-				const key = known.project.key;
-				revision = this.store.inventoryRevision(key);
-				let needed = false;
-				try { needed = await this.store.needsInventory(change); }
-				catch (error) { log.warn('Store: не удалось уточнить зависимости удаления: ' + String(error)); }
-				if (needed) {
-					const work = { uri: id, path: uri.fsPath, projects: new Set([key]), layout: false, unresolved: false };
-					this.fileWork.add(work);
-					const finish = this.store.beginSourceRead(change.root);
-					try { current = await this.refine(known.project, data, revision, undefined, [change.kind], { name: change.name, key: change.key }); }
-					catch { current = undefined; }
-					finally { finish(); this.fileWork.delete(work); }
+			const selection = known && kind === 'metadata' && !descriptor && this.modes?.isChanges(known.project.key)
+				? this.store.prepareSelection({ kind: 'metadata', project: known.project, file: uri.fsPath }) : undefined;
+			try {
+				const origin = source ?? data;
+				const generation = origin && this.store.sourceScope.snapshot(origin.projectKey).generation(origin.key);
+				let revision: number | undefined;
+				if (known?.kinds.length && data && change && this.refine) {
+					const key = known.project.key;
+					revision = this.store.inventoryRevision(key);
+					let needed = false;
+					try { needed = await this.store.needsInventory(change); }
+					catch (error) { log.warn('Store: не удалось уточнить зависимости удаления: ' + String(error)); }
+					if (needed) {
+						const work = { uri: id, path: uri.fsPath, projects: new Set([key]), layout: false, unresolved: false };
+						this.fileWork.add(work);
+						const finish = this.store.beginSourceRead(change.root);
+						try { current = await this.refine(known.project, data, revision, undefined, [change.kind], { name: change.name, key: change.key }); }
+						catch { current = undefined; }
+						finally { finish(); this.fileWork.delete(work); }
+					}
+					if (this.disposed || this.existence.get(id) !== false || this.reads.has(id)) { return; }
 				}
-				if (this.disposed || this.existence.get(id) !== false || this.reads.has(id)) { return; }
-			}
-			const linkedForm = await this.formForModule(known, source, uri.fsPath);
-			if (this.disposed || this.existence.get(id) !== false || this.versions.get(id)?.sequence !== sequence || this.reads.has(id)) { return; }
-			const outdated = !!(data && change && (this.projects.owner(uri.fsPath) !== known ||
-				this.store.sourceScope.snapshot(data.projectKey).generation(data.key) !== generation));
-			if (outdated || data && revision !== undefined && this.store.inventoryRevision(data.projectKey) !== revision) { current = undefined; }
-			let affected = this.store.applyFileChange(() => {
-				if (known && kind && source && !outdated) {
-					this.invalidateFileCoverage(known, source, kind, role ?? id, role ? 'changed' : 'deleted');
-					if (kind === 'metadata' && !role) { this.store.invalidateSourceCoverage(known.project.key, [source.key], [kind]); }
-				}
-				if (!outdated) { this.scheduler.cancelForFile(id); }
-				const affected = change ? this.store.invalidateDescriptor(id, { ...change, current, uncertain: !current?.complete },
-					outdated ? 'dependencies' : 'remove') : this.store.removeUri(id);
-				if (known && kind === 'metadata' && !descriptor && this.modes?.isChanges(known.project.key)) {
-					this.store.invalidateMetadataFile(known.project, uri.fsPath);
-				}
-				return [...waiting, ...affected];
-			});
-			const schedule = () => {
-				if (!outdated && known && source && this.store.sourceScope.snapshot(known.project.key).enabled(source.key) &&
-					this.existence.get(id) === false) { affected = [...this.scheduleLinkedForm(known, source, linkedForm, affected)]; }
-				if (!outdated && known && source && kind === 'metadata' && this.projects.auto(known, kind) &&
-					this.store.sourceScope.snapshot(known.project.key).enabled(source.key)) {
-					if (role) {
-						this.scheduler.schedule(known.project.root, role, undefined, [kind], [source.key]);
-						this.rescheduleAffected(affected.filter(item => item.targetUri !== role), known.project.key);
+				const [linkedForm] = await Promise.all([this.formForModule(known, source, uri.fsPath), selection?.resolve()]);
+				const owners = known && this.modes?.isChanges(known.project.key) ? selection?.result() : undefined;
+				if (!currentDeletion() || this.disposed || this.existence.get(id) !== false || this.versions.get(id)?.sequence !== sequence || this.reads.has(id)) { return; }
+				const outdated = !!(origin && (this.projects.owner(uri.fsPath) !== known ||
+					this.store.sourceScope.snapshot(origin.projectKey).generation(origin.key) !== generation));
+				if (outdated || data && revision !== undefined && this.store.inventoryRevision(data.projectKey) !== revision) { current = undefined; }
+				let affected = this.store.applyFileChange(() => {
+					if (known && kind && source && !outdated) {
+						this.invalidateFileCoverage(known, source, kind, role ?? id, role ? 'changed' : 'deleted');
+						if (kind === 'metadata' && !role) { this.store.invalidateSourceCoverage(known.project.key, [source.key], [kind]); }
+					}
+					if (!outdated) { this.scheduler.cancelForFile(id); }
+					const affected = change ? this.store.invalidateDescriptor(id, { ...change, current, uncertain: !current?.complete },
+						outdated ? 'dependencies' : 'remove', outdated ? undefined : owners) : this.store.removeUri(id, outdated ? undefined : owners);
+					return [...waiting, ...affected];
+				});
+				const schedule = () => {
+					if (!outdated && known && source && this.store.sourceScope.snapshot(known.project.key).enabled(source.key) &&
+						this.existence.get(id) === false) { affected = [...this.scheduleLinkedForm(known, source, linkedForm, affected)]; }
+					if (!outdated && known && source && kind === 'metadata' && this.projects.auto(known, kind) &&
+						this.store.sourceScope.snapshot(known.project.key).enabled(source.key)) {
+						if (role) {
+							this.scheduler.schedule(known.project.root, role, undefined, [kind], [source.key]);
+							this.rescheduleAffected(affected.filter(item => item.targetUri !== role), known.project.key);
+							return;
+						}
+						this.scheduler.scheduleSource(known.project.root, source.key, kind);
+						this.rescheduleAffected(affected.filter(item => item.sourceKind !== kind || item.sourceKey !== source.key), known.project.key);
 						return;
 					}
-					this.scheduler.scheduleSource(known.project.root, source.key, kind);
-					this.rescheduleAffected(affected.filter(item => item.sourceKind !== kind || item.sourceKey !== source.key), known.project.key);
-					return;
-				}
-				this.rescheduleAffected(affected, known?.project.key);
-			};
-			if (!known || !this.modes?.signal(known.project.key, id, schedule, uri.fsPath)) { schedule(); }
+					this.rescheduleAffected(affected, known?.project.key);
+				};
+				if (!known || !this.modes?.signal(known.project.key, id, schedule, uri.fsPath)) { schedule(); }
+			} finally { selection?.dispose(); }
 		} else {
 			if (this.existence.get(id) === false) { return; }
+			const selector = this.store.prepareSelection({ kind: 'directory', file: uri.fsPath });
+			let found: Selection;
+			try { await selector.resolve(); found = selector.result(); } finally { selector.dispose(); }
+			if (this.disposed || !currentDeletion()) { return; }
+			for (const candidate of found.uris) {
+				const file = vscode.Uri.parse(candidate).fsPath;
+				if ([...survivors].some(path => sameOrUnder(file, path))) { found.uris.delete(candidate); }
+			}
 			const scheduled = new Map<KnownProject, string[]>();
 			const affected = this.store.applyFileChange(() => {
-				const removed = this.store.removeDirectory(id);
+				const removed = this.store.removeDirectory(id, found);
 				const pairs = [...removed ?? []];
 				for (const entry of this.projects.known.values()) {
 					const owner = entry.paths.sourceForFile(uri.fsPath);

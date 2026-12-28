@@ -28,7 +28,7 @@ export class DataSession {
 	private closed = false;
 
 	constructor(readonly operation: Operation, private readonly project: ProjectRef, provider: Partial<SourceProvider>,
-		configurations: ConfigurationCache, generation: (uri: string) => number, observe: (uri: string) => Promise<void>,
+		configurations: ConfigurationCache, generation: (uri: string) => number, observe: (uri: string, expected?: string | null) => Promise<void>,
 		private readonly formAhead = new FormReadAhead()) {
 		const { target, rules, indices } = operation;
 		const flags = new Int32Array(operation.flags);
@@ -113,6 +113,7 @@ export class DataSession {
 		const prefetched = await this.sources.prefetch(new Set([...selected.values()].flat()), this.token, this.token);
 		active();
 		if (this.closed || !selected.size) { return result; }
+		await this.inputs.checked(this.inputs.files.keys());
 		for (const [uri, { value, generation }] of this.inputs.files) {
 			if (value === undefined) { continue; }
 			// TargetInputs and TargetSources bind the descriptor and its configuration to every pair.

@@ -1,3 +1,5 @@
+import { selection, mergeSelection, type Selector, type Selection } from '../core/store/fileSelection';
+import type { FileEffect } from '../core/store/fileFacts';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { filePath } from '../sources/project/sourcePaths';
 import { sameOrUnder } from '../../../shared/projectLayout';
@@ -42,7 +44,8 @@ export class StoreClient {
 	readonly onAvailability = this.availability.event;
 	private readonly peers = new Map<StorePeer, Connect>();
 	private readonly clocks = new Map<string, Int32Array>();
-	private readonly directories = new Map<string, ReadonlySet<string>>();
+	private readonly projects = new Map<string, Pick<ProjectRef, 'excludedRoots'> & { directories: ReadonlySet<string> }>();
+	private readonly fileHolds = new Set<{ file: string; directory: boolean; keys: Set<string> }>();
 	private readonly activeRoots = new Map<number, string>();
 	private readonly closingRuns = new Map<string, number>();
 	private readonly runs = new Map<string, { key: string; generation: number; finalId?: number; requested?: ScanResult['requested'];
@@ -158,9 +161,10 @@ export class StoreClient {
 				}
 			});
 			for (const [peer, send] of this.peers) { this.install(peer, send); }
-			this.registry();
-			this.post({ type: 'initial', activeRoots: this.activeRoots, facts: this.facts.exportFacts(), directories: this.directories, clocks: this.clocks,
+			this.post({ type: 'initial', activeRoots: this.activeRoots, facts: this.facts.exportFacts(),
+				directories: new Map([...this.projects].map(([key, project]) => [key, project.directories])), clocks: this.clocks,
 				applied: new Map([...this.clocks].map(([key, clock]) => [key, clock[0]])) });
+			this.registry();
 		} catch { fail(); }
 		return start;
 	}
@@ -192,9 +196,21 @@ export class StoreClient {
 	}
 	dispose() { this.disposed = true; this.close(); this.closingRuns.clear(); this.facts.dispose(); }
 	private post(message: object) { this.worker?.postMessage({ ...message, storeGeneration: this.storeGeneration }); }
+	private withinEvent(file: string, key: string, directory: boolean) {
+		return !!key && (directory && sameOrUnder(key, file) || sameOrUnder(file, key) &&
+			!this.projects.get(key)?.excludedRoots.some(excluded => sameOrUnder(file, excluded)));
+	}
 	private clock(key: string) {
 		let clock = this.clocks.get(key);
-		if (!clock) { this.clocks.set(key, clock = new Int32Array(new SharedArrayBuffer(12))); }
+		if (!clock) {
+			this.clocks.set(key, clock = new Int32Array(new SharedArrayBuffer(12)));
+			for (const hold of this.fileHolds) {
+				if (this.withinEvent(hold.file, key, hold.directory) && !hold.keys.has(key)) {
+					hold.keys.add(key); Atomics.add(clock, 1, 1);
+				}
+			}
+			this.post({ type: 'clock', key, clock });
+		}
 		return clock;
 	}
 	version(key: string) { return [this.storeGeneration, this.clock('')[0], key ? this.clock(key)[0] : this.epoch].join(':'); }
@@ -209,55 +225,106 @@ export class StoreClient {
 		}
 		return owner;
 	}
-	hold(keys: ReadonlySet<string>) {
-		const projects = keys.size ? [...keys] : [''];
+	currentVersion(key: string, version: string) { return this.available && !this.held(key) && version === this.version(key); }
+	private held(key: string) {
+		return !!Atomics.load(this.clock(''), 1) || (key ? !!Atomics.load(this.clock(key), 1) :
+			[...this.clocks.values()].some(clock => !!Atomics.load(clock, 1)));
+	}
+	hold(keys: ReadonlySet<string>, file?: string, directory = false) {
+		const projects = new Set(keys);
+		if (file) {
+			for (const key of this.clocks.keys()) {
+				if (this.withinEvent(file, key, directory)) { projects.add(key); }
+			}
+		} else if (!projects.size) { projects.add(''); }
 		for (const key of projects) {
-			Atomics.add(this.clock(key), 1, 1);
-			this.fact(key, 'barrier');
+			const clock = this.clock(key);
+			Atomics.add(clock, 1, 1);
+			this.post({ type: 'clock', key, clock });
 		}
+		const hold = file ? { file, directory, keys: projects } : undefined;
+		if (hold) { this.fileHolds.add(hold); }
 		return () => {
+			if (hold) { this.fileHolds.delete(hold); }
 			for (const key of projects) {
-				Atomics.sub(this.clock(key), 1, 1);
-				this.fact(key, 'barrier');
+				const clock = this.clock(key);
+				Atomics.sub(clock, 1, 1);
+				this.post({ type: 'clock', key, clock });
 			}
 		};
+	}
+	prepareSelection(query: Selector) {
+		const watch = this.facts.watchFileSelection(query);
+		let remote: Selection | undefined, selectedGeneration = 0;
+		const result = () => remote && this.storeGeneration === selectedGeneration ? mergeSelection(mergeSelection(selection(), watch.found), remote) : watch.found;
+		return { result, dispose: watch.dispose, resolve: async () => {
+			for (let attempt = 0; attempt < 2; attempt++) {
+				if (!this.worker) { return watch.found; }
+				const generation = this.storeGeneration;
+				try {
+					await this.ready();
+					const selected = await this.request<Selection>({ type: 'selectFiles', query });
+					if (generation === this.storeGeneration) { remote = selected; selectedGeneration = generation; return result(); }
+				} catch (error) {
+					if (this.disposed) { throw error; }
+					if (generation === this.storeGeneration) { this.lost(generation); }
+				}
+			}
+			throw unavailable();
+		} };
+	}
+	private uriScopes(uri: string) {
+		const keys = this.trackedProjects(uri);
+		return keys.length ? keys : [this.owner(uri)];
 	}
 	private reserveFact(key: string) {
 		this.epoch++;
 		const clock = this.clock(key);
 		return { type: 'fact' as const, key, clock, revision: Atomics.add(clock, 0, 1) + 1, storeGeneration: this.storeGeneration };
 	}
-	fact(key: string, method: Exclude<StoreUpdate, 'invalidateDescriptor'> | 'barrier' | 'registry' | 'scope' | 'directories' | 'begin' | 'end' | 'layout' | 'confirmFinal', ...args: unknown[]) {
-		const envelope = this.reserveFact(key);
-		this.worker?.postMessage({ ...envelope, method, args });
+	fact(scope: string | readonly string[], method: Exclude<StoreUpdate, 'invalidateDescriptor'> | 'barrier' | 'registry' | 'scope' | 'directories' | 'begin' | 'end' | 'layout' | 'confirmFinal', ...args: unknown[]) {
+		const keys = typeof scope === 'string' ? [scope] : scope;
+		const stamps = [...new Set(keys)].map(key => this.reserveFact(key));
+		this.worker?.postMessage({ ...stamps[0], ...(stamps.length > 1 && { stamps }), method, args });
 	}
-	private inventoryFact(key: string, uri: string, dependenciesOnly: boolean, method: InventoryFact['method'],
-		pack: () => InventoryFact, fallback: InventoryFallback) {
-		let fact: InventoryFact | InventoryFallback;
-		let reason = '';
-		const errorName = (error: unknown) => error instanceof Error ? error.name : 'unknown';
-		try { fact = pack(); }
-		catch (error) { reason = 'pack/' + errorName(error); fact = fallback; }
-
-		this.facts.bumpFile(uri, dependenciesOnly);
-		const worker = this.worker, envelope = this.reserveFact(key);
-		const report = (outcome: string) => console.warn(`[code-style] Store inventory transport: ${method}, generation=${envelope.storeGeneration}, revision=${envelope.revision}, ${reason}: ${outcome}`);
-		// No old port while starting/recovering: initial importFacts carries the Host generations.
-		if (!worker) { if (reason) { report('no Store'); } return; }
+	private issueMutation(keys: Iterable<string>, effects: Map<string, FileEffect>, fact: { method: string; args: unknown[] },
+		fallback?: InventoryFallback, reason = '') {
+		if (!effects.size) { return; }
+		const files = this.facts.issueVersions(effects);
+		const scopes = new Set(keys);
+		if (!scopes.size) { scopes.add(''); }
+		const stamps = [...scopes].map(key => this.reserveFact(key));
+		const envelope = { ...stamps[0], stamps, files };
+		const worker = this.worker;
+		if (!worker) { return; } // A replacement Store imports the current Host snapshot.
 		try { worker.postMessage({ ...envelope, ...fact }); }
 		catch (error) {
-			const cloneRejected = error instanceof DOMException && error.name === 'DataCloneError';
-			reason += (reason ? '; ' : '') + 'post/' + errorName(error);
-			if (cloneRejected && fact !== fallback && worker === this.worker && envelope.storeGeneration === this.storeGeneration) {
-				// postMessage did not enqueue the fact. Replace the payload, not the reservation.
-				try { worker.postMessage({ ...envelope, ...fallback }); report('fallback'); return; }
-				catch (failure) { reason += '; fallback/' + errorName(failure); }
-			}
-			this.lost(envelope.storeGeneration);
-			report('Store lost');
-			return;
+			reason += '; post/' + (error instanceof Error ? error.name : 'unknown');
+			if (error instanceof DOMException && error.name === 'DataCloneError' && fallback && fact !== fallback &&
+				worker === this.worker && this.storeGeneration === envelope.storeGeneration) {
+				try { worker.postMessage({ ...envelope, ...fallback }); reason += ': fallback'; }
+				catch { this.lost(envelope.storeGeneration); reason += ': Store lost'; }
+			} else { this.lost(envelope.storeGeneration); }
 		}
-		if (reason) { report('fallback'); }
+		if (reason) { console.warn('[code-style] Store inventory transport: ' + fact.method + ', generation=' + envelope.storeGeneration +
+			', revision=' + envelope.revision + ', ' + reason); }
+	}
+	private mutate(key: string, uri: string, effect: FileEffect, fact: { method: string; args: unknown[] },
+		owners?: Selection, fallback?: InventoryFallback, reason?: string) {
+		const effects = new Map<string, FileEffect>([...owners?.uris ?? []].map(item => [item, 'owner']));
+		effects.set(uri, effect === 'dependencies' && effects.has(uri) ? 'file' : effect);
+		const keys = new Set(owners?.projects);
+		if (key) { keys.add(key); }
+		for (const project of this.facts.trackedProjects(uri)) { keys.add(project); }
+		if (!key) { for (const project of this.trackedProjects(uri)) { keys.add(project); } }
+		this.issueMutation(keys, effects, fact, fallback, reason);
+	}
+	private inventoryFact(key: string, uri: string, effect: FileEffect, pack: () => InventoryFact,
+		fallback: InventoryFallback, owners?: Selection) {
+		let fact: InventoryFact | InventoryFallback, reason = '';
+		try { fact = pack(); }
+		catch (error) { fact = fallback; reason = 'pack/' + (error instanceof Error ? error.name : 'unknown') + ': fallback'; }
+		this.mutate(key, uri, effect, fact, owners, fallback, reason);
 	}
 	registry() {
 		this.fact('', 'registry', this.rules.registryRevision, new Map(this.rules.list().map(rule => [rule.id, this.rules.revisionOf(rule.id)])),
@@ -265,7 +332,7 @@ export class StoreClient {
 	}
 	project(project: ProjectRef) {
 		const dirs = sourcePlatform.directories(project);
-		this.directories.set(project.key, dirs);
+		this.projects.set(project.key, { directories: dirs, excludedRoots: project.excludedRoots });
 		this.fact(project.key, 'directories', dirs);
 	}
 	private request<T>(command: object, timeout = 60000): Promise<T> {
@@ -290,7 +357,7 @@ export class StoreClient {
 			try {
 				const value = await this.request<Awaited<ReturnType<IssueStore[K]>>>({ type: 'read', key, method,
 					args: method === 'changedVersionUris' ? [] : args, wait: true }, deadline - performance.now());
-				if (stamp === this.version(key)) { return value; }
+				if (stamp === this.version(key) && !this.held(key)) { return value; }
 			} catch (error) { if (error !== retryRead) { throw error; } }
 		}
 		throw unavailable();
@@ -305,19 +372,27 @@ export class StoreClient {
 			try {
 				const result = await this.request<StoreAnswer<Q>>({ type: 'view', key, query }, deadline - performance.now());
 				if (generation !== this.storeGeneration) { break; }
-				if (version === this.version(key)) { return result; }
+				if (version === this.version(key) && !this.held(key)) { return result; }
 			} catch (error) { if (error !== retryRead) { throw error; } }
-			if (fixed) { throw new Error('Метка чтения Store устарела.'); }
+			if (fixed && version !== this.version(key)) { throw new Error('Метка чтения Store устарела.'); }
 		}
 		throw unavailable();
 	}
 	metadataSlice(filter: Parameters<IssueStore['metadataSlice']>[0]) { return this.requestRead(filter.projectKey ?? '', 'metadataSlice', filter); }
 	resultRevisionFor(key: string) { return this.requestRead(key, 'resultRevision', key); }
 
-	inspect(key: string, facts: import('../core/issueReadState').ReadFacts, revision?: string, page?: import('../actions/issuesOperations').PageQuery, timeout?: number) {
-		return this.request<import('../core/resultsReadiness').IssueReadMarker & {
-			revision?: string; answer?: import('../actions/types').ActionResult;
-		}>({ type: 'inspect', key, facts, revision, page }, timeout);
+	async inspect(key: string, facts: import('../core/issueReadState').ReadFacts, revision?: string, page?: import('../actions/issuesOperations').PageQuery, timeout?: number) {
+		const end = performance.now() + (timeout ?? 60000), generation = this.storeGeneration;
+		do {
+			const version = this.version(key);
+			try {
+				const result = await this.request<import('../core/resultsReadiness').IssueReadMarker & {
+					revision?: string; answer?: import('../actions/types').ActionResult;
+				}>({ type: 'inspect', key, facts, revision, page }, end - performance.now());
+				if (version === this.version(key) && !this.held(key)) { return result; }
+			} catch (error) { if (error !== retryRead) { throw error; } }
+		} while (generation === this.storeGeneration && performance.now() < end);
+		throw unavailable();
 	}
 	private planCommand<K extends 'planSettingsRoutes' | 'selectMissingBatch'>(method: K, key: string, runId: string,
 		payload: Parameters<IssueStore[K]>[2]): Promise<ReturnType<IssueStore[K]>> {
@@ -329,7 +404,7 @@ export class StoreClient {
 			const before = this.version(key), deadline = performance.now() + 60000;
 			const reply = await this.request<{ result: ReturnType<IssueStore[K]>; proof: number }>({ type: 'planCommand', method, key, runId, payload });
 			let checked = before, proof = reply.proof;
-			while (checked !== this.version(key) || proof !== Atomics.load(this.clock(key), 2)) {
+			while (checked !== this.version(key) || this.held(key) || proof !== Atomics.load(this.clock(key), 2)) {
 				if (run !== this.runs.get(runId) || performance.now() >= deadline) { throw unavailable(); }
 				checked = this.version(key);
 				const verified = await this.request<{ valid: boolean; proof: number }>({ type: 'verifyPlan', runId, key },
@@ -363,6 +438,7 @@ export class StoreClient {
 	releaseReuse(runId: string) { if (this.available) { this.post({ type: 'releaseReuse', runId }); } }
 	async openRun(open: OpenRun, generation: number) {
 		const { runId, projectKey: key } = open;
+		this.clock(key);
 		if (!this.available || generation !== this.storeGeneration || this.runs.has(runId)) { throw unavailable(); }
 		const run = { generation, key };
 		this.runs.set(runId, run);
@@ -393,7 +469,7 @@ export class StoreClient {
 		run.finalId = finalId;
 		run.requested = scan.requested;
 		let changed = false, proof = accepted;
-		while (version !== this.version(key) || proof !== Atomics.load(this.clock(key), 2)) {
+		while (version !== this.version(key) || this.held(key) || proof !== Atomics.load(this.clock(key), 2)) {
 			changed = true;
 			version = this.version(key);
 			if (performance.now() >= deadline) { throw unavailable(); }
@@ -508,7 +584,7 @@ export class StoreClient {
 	}
 	removeProject(key: string) {
 		this.facts.removeProject(key);
-		this.directories.delete(key);
+		this.projects.delete(key);
 		this.fact(key, 'removeProject', key);
 		this.sourceScope.notify(key);
 	}
@@ -524,55 +600,50 @@ export class StoreClient {
 	beginSourceRead(root: string) {
 		const id = ++this.serial;
 		this.activeRoots.set(id, root);
-		const key = this.owner(root);
-		this.fact(key, 'begin', id, root);
-		return () => { this.activeRoots.delete(id); this.fact(key, 'end', id); };
+		const scopes = this.uriScopes(root);
+		this.fact(scopes, 'begin', id, root);
+		return () => { this.activeRoots.delete(id); this.fact(scopes, 'end', id); };
 	}
 	setDirtyFile(uri: string, dirty: boolean) {
-		this.fact(this.owner(uri), 'setDirtyFile', uri, dirty);
+		if (this.facts.isDirtyFile(uri) === dirty) { return []; }
+		this.fact(this.uriScopes(uri), 'setDirtyFile', uri, dirty);
 		return this.facts.setDirtyFile(uri, dirty);
 	}
 	setDirtyKind(...args: Parameters<IssueStore['setDirtyKind']>) {
 		this.fact(args[1].projectKey, 'setDirtyKind', args[0], descriptorFields(args[1]), args[2]);
 		return this.facts.setDirtyKind(...args);
 	}
-	invalidateUri(uri: string, dependenciesOnly = false): AffectedPair[] {
-		this.facts.bumpFile(canonicalFileUri(uri), dependenciesOnly);
-		this.fact(this.owner(uri), 'invalidateUri', uri, dependenciesOnly);
+	invalidateUri(raw: string, dependenciesOnly = false, owners?: Selection): AffectedPair[] {
+		const uri = canonicalFileUri(raw);
+		this.mutate(this.owner(uri), uri, dependenciesOnly ? 'dependencies' : 'file',
+			{ method: 'invalidateUri', args: [uri, dependenciesOnly] }, owners);
 		return [];
 	}
-	invalidateDescriptor(...[uri, change, mode]: Parameters<IssueStore['invalidateDescriptor']>): AffectedPair[] {
-		this.inventoryFact(change.projectKey, canonicalFileUri(uri), mode === 'dependencies', 'invalidateDescriptor',
+	invalidateDescriptor(...[raw, change, mode = 'file', owners]: Parameters<IssueStore['invalidateDescriptor']>): AffectedPair[] {
+		const uri = canonicalFileUri(raw);
+		this.inventoryFact(change.projectKey, uri, mode,
 			() => ({ method: 'invalidateDescriptor', args: [uri, packDescriptor(change), mode] }),
-			{ method: 'invalidateDescriptor', args: [uri, { ...descriptorFields(change), uncertain: true }, mode] });
+			{ method: 'invalidateDescriptor', args: [uri, { ...descriptorFields(change), uncertain: true }, mode] }, owners);
 		return [];
 	}
-	removeUri(uri: string): AffectedPair[] {
-		this.facts.bumpFile(canonicalFileUri(uri));
+	removeUri(raw: string, owners?: Selection): AffectedPair[] {
+		const uri = canonicalFileUri(raw);
 		this.facts.setDirtyFile(uri, false);
-		this.fact(this.owner(uri), 'removeUri', uri);
+		this.mutate(this.owner(uri), uri, 'remove', { method: 'removeUri', args: [uri] }, owners);
 		return [];
 	}
-	removeDirectory(uri: string): AffectedPair[] | undefined {
-		this.fact(this.owner(uri), 'removeDirectory', uri);
-		const file = filePath(uri);
-		if (!file) { return; }
-		let known = false;
-		for (const item of this.observed.keys()) {
-			const path = filePath(item);
-			if (path && sameOrUnder(path, file)) {
-				known = true;
-				this.facts.bumpFile(item);
-				this.observed.delete(item);
-			}
+	removeDirectory(uri: string, found: Selection): AffectedPair[] | undefined {
+		const keys = new Set(found.projects);
+		for (const item of found.uris) {
+			for (const key of this.facts.trackedProjects(item)) { keys.add(key); }
+			const owner = this.owner(item);
+			if (owner) { keys.add(owner); }
+			this.facts.setDirtyFile(item, false); this.observed.delete(item);
 		}
-		return known ? [] : undefined;
+		this.issueMutation(keys, new Map([...found.uris].map(item => [item, 'remove'])), { method: 'removeDirectory', args: [uri] });
+		return found.indexed ? [] : undefined;
 	}
-	invalidateInventory(uri: string): AffectedPair[] { this.fact(this.owner(uri), 'invalidateInventory', uri); return []; }
-	invalidateMetadataFile(project: ProjectRef, file: string) {
-		for (const uri of this.facts.metadataFiles(project, file)) { this.facts.bumpFile(uri); }
-		this.fact(project.key, 'invalidateMetadataFile', project, file);
-	}
+	invalidateInventory(uri: string): AffectedPair[] { this.fact(this.uriScopes(uri), 'invalidateInventory', uri); return []; }
 	changedVersionUris(key: string, current: () => boolean) {
 		return this.requestRead(key, 'changedVersionUris', key, current).then(uris => current() ? uris : []);
 	}
@@ -586,9 +657,9 @@ export class StoreClient {
 	async rootConfirmation(root: string, key: string) {
 		const kinds = await this.request<string[] | undefined>({ type: 'confirmation', root, key });
 		if (!kinds) { return; }
-		const confirm = (slice: import('../contracts/inputs').InventorySlice): AffectedPair[] => {
-			this.inventoryFact(key, root, false, 'confirm', () => ({ method: 'confirm', args: [root, packInventorySlice(slice, kinds)] }),
-				{ method: 'invalidateUri', args: [root] });
+		const confirm = (slice: import('../contracts/inputs').InventorySlice, owners?: Selection): AffectedPair[] => {
+			this.inventoryFact(key, root, 'file', () => ({ method: 'confirm', args: [root, packInventorySlice(slice, kinds)] }),
+				{ method: 'invalidateUri', args: [root] }, owners);
 			return [];
 		};
 		confirm.kinds = kinds;

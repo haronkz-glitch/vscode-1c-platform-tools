@@ -306,6 +306,7 @@ export class ScanPlanner {
 			if (rules.length === 0) { return []; }
 			const inputs = new TargetInputs(project, target, uri => this.store.fileGeneration(uri),
 				uri => this.store.retainInput(key, uri));
+			const releaseTarget = this.store.retainInput(key, canonicalFileUri(target.uri));
 			const inputProof = inputs.proof({ project: ticketProject, runId, sequence });
 			try {
 				const tickets = new Map<string, CommitTicket>();
@@ -351,7 +352,7 @@ export class ScanPlanner {
 				return await this.commitResults(target, executed.map(pair => ({ ...pair, ticket: {
 					...tickets.get(pair.ruleId)!, sourceVersion: pair.sourceVersion, dependencies: pair.dependencies, projections: pair.projections,
 				} })));
-			} finally { inputs.dispose(); }
+			} finally { inputs.dispose(); releaseTarget(); }
 		};
 		const recordTargetResults = (target: TargetDescriptor, results: readonly CommitResult[], applicable: Set<string>,
 			rejected: Map<string, Set<string>>, batched = false): void => {

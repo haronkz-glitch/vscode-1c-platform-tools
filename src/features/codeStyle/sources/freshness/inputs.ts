@@ -60,6 +60,15 @@ class SourceInputs {
 		}
 	}
 
+	/** An independently measured input can retire its own stale value, never an unrelated snapshot. */
+	correctVersion(path: ResolvedSourcePath, old: string | null, actual: string | null) {
+		const source = path.source!;
+		const survey = this.survey(source);
+		if (!survey || (survey.versions.get(path.key) ?? null) !== old) { return; }
+		const versions = new Map(survey.versions);
+		if (actual === null) { versions.delete(path.key); } else { versions.set(path.key, actual); }
+		this.surveys.set(source.key, { ...survey, versions, id: this.nextSurvey() });
+	}
 	accept(target: TargetDescriptor, path: ResolvedSourcePath): void {
 		this.descriptors.set(target, path);
 		this.admitted.set(target.uri, path);
@@ -91,6 +100,7 @@ export type InputFile = {
 	readonly version: Promise<string>;
 	value?: string | null;
 	expected?: string | null;
+	checked?: Promise<void>;
 };
 
 type Run = Pick<CommitTicket, 'project' | 'sequence' | 'runId'>;
@@ -132,7 +142,7 @@ export class TargetInputs {
 
 	constructor(private readonly project: ProjectRef, private readonly target: TargetDescriptor,
 		private readonly generationOf: (uri: string) => number, private readonly retain?: (uri: string) => () => void,
-		private readonly observe?: (uri: string) => Promise<void>) {
+		private readonly observe?: (uri: string, expected?: string | null) => Promise<void>) {
 		this.sources = sourceInputs(project);
 	}
 
@@ -192,6 +202,7 @@ export class TargetInputs {
 		this.initialFacts();
 		assertSavedCanonical(this.targetUri);
 		if (this.configuration && this.configuration !== this.targetUri) { assertSavedCanonical(this.configuration); }
+		await this.checked(this.files.keys());
 		return this.file(this.resolve(this.targetUri)).version;
 	}
 
@@ -215,8 +226,7 @@ export class TargetInputs {
 			return;
 		}
 		this.resolve(uri);
-		this.capture(uri);
-		this.generations.set(uri, generation);
+		if (this.capture(uri) !== generation) { stale(); }
 		this.files.set(uri, { generation, value: version, get version() {
 			return version === null ? Promise.reject<string>(Object.assign(new Error('Файл отсутствует.'), { code: 'ENOENT' })) : Promise.resolve(version);
 		} });
@@ -245,8 +255,17 @@ export class TargetInputs {
 			generation, value,
 			get version() { return Promise.reject<string>(Object.assign(new Error('Файл отсутствует.'), { code: 'ENOENT' })); },
 		} : { generation, value, version: Promise.resolve(value) };
+		if (this.observe && (uri !== this.targetUri || generation > 0)) {
+			// A cached value is evidence only for the retained input and its original generation.
+			const checked = this.observe(uri, value).then(() => { if (this.generationOf(uri) !== generation) { stale(); } });
+			void checked.catch(() => {}); // The consuming async boundary below propagates the failure.
+			file.checked = checked;
+		}
 		this.files.set(uri, file);
 		return file;
+	}
+	async checked(uris: Iterable<string>) {
+		for (const uri of uris) { await this.files.get(uri)?.checked; }
 	}
 
 	file(candidate: ResolvedSourcePath): InputFile {
@@ -261,7 +280,7 @@ export class TargetInputs {
 		const generation = this.capture(uri);
 		assertSavedCanonical(uri);
 		const changed = this.sources.changed?.(uri);
-		const read = () => diskVersion(candidate.file);
+		const read = () => { if (this.generationOf(uri) !== generation) { stale(); } return diskVersion(candidate.file); };
 		const version = (this.observe ? this.observe(uri).then(read) : read()).then(value => {
 			if (changed !== undefined && changed !== value || file.expected !== undefined && file.expected !== value) { stale(); }
 			file.value = value;

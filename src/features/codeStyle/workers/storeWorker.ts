@@ -36,7 +36,7 @@ export function serveStore() {
 	const barriers = new Map<string, { clock: Int32Array; applied: number }>();
 	const current = (key: string) => {
 		const scope = barriers.get(key);
-		return !scope || scope.applied === Atomics.load(scope.clock, 0) && (scope.clock.length < 2 || !Atomics.load(scope.clock, 1));
+		return !scope ? !key : scope.applied === Atomics.load(scope.clock, 0) && (scope.clock.length < 2 || !Atomics.load(scope.clock, 1));
 	};
 	// Word 2 is Store-owned. A same-value commit can retire a held basis without a Host fact or public change.
 	const proofClock = (key: string, changed = false) => {
@@ -221,6 +221,14 @@ export function serveStore() {
 			}
 			switch (type) {
 				case 'connect': connect(msg.peer, msg.port); return;
+				case 'selectFiles': value = store.selectFiles(msg.query); break;
+				case 'clock': {
+					const existing = barriers.get(key);
+					barriers.set(key, { clock: msg.clock, applied: existing?.applied ?? 0 });
+					for (const [op, work] of pending) { tryCommit(op, work); }
+					for (const wake of delayed) { wake(); }
+					return;
+				}
 				case 'openRun': {
 					const run = runs.get(msg.open.runId);
 					if (opening.get(msg.open.runId) !== id || run && !run.same(msg.open)) { throw new Error('Повтор чужого контекста Store.'); }
@@ -311,7 +319,19 @@ export function serveStore() {
 					break;
 				}
 				case 'fact': {
-					const { method, args } = msg;
+					const { method, args, files } = msg;
+					type Stamp = { key: string; clock: Int32Array; revision: number };
+					const stamps: Stamp[] = msg.stamps ?? (msg.clock ? [msg] : []);
+					if (stamps.length) {
+						const prior = stamps.map(s => barriers.get(s.key)?.applied ?? 0);
+						if (prior.every((n, i) => n >= stamps[i].revision)) { return; }
+						if (new Set(stamps.map(s => s.key)).size !== stamps.length ||
+							prior.some((n, i) => n + 1 !== stamps[i].revision)) { throw new Error('Нарушен порядок фактов Store.'); }
+					}
+					if (['invalidateDescriptor', 'confirm', 'invalidateUri', 'removeUri', 'removeDirectory'].includes(method)) {
+						if (!Array.isArray(files) || !files.length) { throw new Error('Нет назначенных версий файлов.'); }
+						store.applyVersions(files);
+					}
 					switch (method) {
 						case 'confirmFinal': {
 							const [runId, finalId, patch] = args as [string, number, ScanPatch];
@@ -323,13 +343,17 @@ export function serveStore() {
 						}
 						case 'barrier': break;
 						case 'invalidateDescriptor':
-							affected(store.invalidateDescriptor(args[0], unpackDescriptor(args[1]), args[2]));
+							affected(store.mutateFile(args[0], args[2] ?? 'file', undefined, unpackDescriptor(args[1]), files));
 							break;
 						case 'confirm': {
 							const confirm = store.rootConfirmation(args[0], key);
-							affected(confirm ? confirm(unpackInventorySlice(args[1])) : store.invalidateUri(args[0]));
+							affected(confirm ? confirm(unpackInventorySlice(args[1]), undefined, files) : store.mutateFile(args[0], 'file', undefined, undefined, files));
 							break;
 						}
+						case 'invalidateUri': case 'removeUri':
+							affected(store.mutateFile(args[0], method === 'removeUri' ? 'remove' : args[1] ? 'dependencies' : 'file', undefined, undefined, files));
+							break;
+						case 'removeDirectory': affected(store.removeFiles(files)); break;
 						case 'registry': [registry, revisions, metadata = new Set()] = args; break;
 						case 'directories': directories.set(key, args[0]); break;
 						case 'scope': store.applyCheckScope(key, { ...args[0], changed: args[1] && ChangedTargets.fromFacts(args[1]) }); break;
@@ -349,8 +373,10 @@ export function serveStore() {
 						}
 					}
 					// A final acknowledgment advances history via recordScan itself. A duplicate has no history revision.
-					if (method !== 'confirmFinal') { store.observeControl(key); }
-					if (msg.clock) { barriers.set(key, { clock: msg.clock, applied: Math.max(barriers.get(key)?.applied ?? 0, msg.revision) }); }
+					for (const stamp of stamps) {
+						if (method !== 'confirmFinal') { store.observeControl(stamp.key); }
+						barriers.set(stamp.key, { clock: stamp.clock, applied: stamp.revision });
+					}
 					for (const [op, work] of pending) { tryCommit(op, work); }
 					for (const wake of delayed) { wake(); }
 					return;

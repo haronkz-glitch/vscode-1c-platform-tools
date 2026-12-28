@@ -231,7 +231,7 @@ export class DataClient implements SourceProvider {
 	private revoke(uri: string) {
 		for (const op of this.operations.values()) { op.revoke(uri); }
 	}
-	changed(message: Extract<Control, { type: 'generation' | 'revision' | 'remove' }>) {
+	changed(message: Extract<Control, { type: 'generations' | 'revision' | 'remove' }>) {
 		if (message.type === 'remove') {
 			const { key, sources } = message;
 			const project = this.projects.get(key);
@@ -261,9 +261,11 @@ export class DataClient implements SourceProvider {
 				this.environment.forget(key);
 			}
 		}
-		if (message.type === 'generation') {
-			this.generations.set(message.uri, message.generation);
-			this.revoke(message.uri);
+		if (message.type === 'generations') {
+			for (const { uri, fileGeneration } of message.files) {
+				this.generations.set(uri, fileGeneration);
+				this.revoke(uri);
+			}
 		}
 		this.send(message);
 	}

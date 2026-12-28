@@ -62,7 +62,7 @@ export type Control =
 	| { type: 'invalidate'; id: string; revision: number }
 	| { type: 'remove'; key: string; sources?: readonly string[]; project: boolean; through?: number }
 	| { type: 'revision'; key: string; revision: number }
-	| { type: 'generation'; uri: string; generation: number }
+	| { type: 'generations'; files: readonly import('../core/store/fileFacts').FileVersionFact[] }
 	| { type: 'dirty'; uri: string; dirty: boolean }
 	| { type: 'file'; file: string; structural: boolean };
 export type Reply =

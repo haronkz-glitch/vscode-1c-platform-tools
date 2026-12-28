@@ -1,3 +1,4 @@
+import { persistedVersion } from '../core/sourceVersion';
 import { FormSourceProvider } from '../sources/forms/formSource';
 import { packInventorySlice } from './inventorySlice';
 import { StoreLink } from './storeProtocol';
@@ -47,7 +48,8 @@ export function serveData() {
 	const calls = new Map<number, LocalCancellation>();
 	const sessions = new Map<number, DataSession>();
 	const authorizations = new Map<number, (op?: Operation) => void>();
-	const observed = new Map<string, Map<string, Promise<void>>>();
+	type Observed = { retained: Promise<void>; proof?: { generation: number; version: Promise<string | null> } };
+	const observed = new Map<string, Map<string, Observed>>();
 	const projectStamps = new Map<string, number>();
 	function install({ project, directories: excluded, revision, stamp }: ProjectContext) {
 		const { key } = project;
@@ -79,16 +81,36 @@ export function serveData() {
 			candidate.admit(op.target.sourceKey);
 			sourceInputs(project).accept(op.target, candidate);
 		}
-		const session = new DataSession(op, project, op.target.sourceKind === 'form' ? forms : metadata ? provider : bsl, configurations, uri => generations.get(uri) ?? 0, uri => {
+		const session = new DataSession(op, project, op.target.sourceKind === 'form' ? forms : metadata ? provider : bsl, configurations, uri => generations.get(uri) ?? 0, async (uri, expected) => {
 			let inputs = observed.get(project.key);
 			if (!inputs) { observed.set(project.key, inputs = new Map()); }
-			let ready = inputs.get(uri);
-			if (!ready) {
-				ready = control('retain', uri, op.operationId);
-				inputs.set(uri, ready);
-				void ready.catch(() => { if (inputs.get(uri) === ready) { inputs.delete(uri); } });
+			let entry = inputs.get(uri);
+			const generation = generations.get(uri) ?? 0;
+			if (!entry) {
+				entry = { retained: control('retain', uri, op.operationId) };
+				inputs.set(uri, entry);
 			}
-			return ready;
+			try { await entry.retained; }
+			catch (error) { if (inputs.get(uri) === entry) { inputs.delete(uri); } throw error; }
+			if ((generations.get(uri) ?? 0) !== generation) { stale(); }
+			if (expected !== undefined) {
+				if (entry.proof?.generation !== generation) {
+					entry.proof = { generation, version: persistedVersion(uri, false, true) };
+				}
+				const proof = entry.proof;
+				let current;
+				try { current = await proof.version; }
+				catch (error) { if (entry.proof === proof) { delete entry.proof; } throw error; }
+				if ((generations.get(uri) ?? 0) !== generation) { stale(); }
+				if (current !== expected) {
+					const source = sourceInputs(project), candidate = source.resolve(uri);
+					source.modules.delete(candidate.key);
+					source.correctVersion(candidate, expected, current);
+					// Force new preparation to use the actual fingerprint, not the failed cached DTO.
+					reads.fileChanged(candidate.file, false);
+					stale();
+				}
+			}
 		}, formAhead);
 		sessions.set(op.operationId, session);
 		return session;
@@ -252,7 +274,16 @@ export function serveData() {
 			case 'watching': reads.sourceWatchChanged(msg.key, msg.watching); break;
 			case 'file': reads.fileChanged(msg.file, msg.structural); break;
 			case 'dirty': if (msg.dirty) { dirty.add(msg.uri); } else { dirty.delete(msg.uri); } break;
-			case 'generation': generations.set(msg.uri, msg.generation); break;
+			case 'generations':
+				for (const fact of msg.files) {
+					generations.set(fact.uri, fact.fileGeneration);
+					// A sidecar changes an owner's logical DTO even when the descriptor's bytes did not change.
+					if (fact.effect === 'owner') {
+						const path = sourcePlatform.filePath(fact.uri);
+						if (path) { reads.fileChanged(path, false); }
+					}
+				}
+				break;
 			case 'revision': revisions.set(msg.key, msg.revision); break;
 			case 'interrupt': reads.interrupt(); break;
 			case 'invalidate': rules.invalidate(msg.id, msg.revision); break;
