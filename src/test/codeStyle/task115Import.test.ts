@@ -11,22 +11,22 @@ import { MetadataSourceProvider } from '../../features/codeStyle/sources/metadat
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { effective, rule, token } from './helpers';
 import { saveAndObserveBsl } from './bslBatchOperations';
-import { registerFixture115, verifiedJar115, type Format115 } from './task115RegisterFixture';
+import { pinnedWorkspaceJar } from './task129Workspace';
+import { registerFixture115, type Format115 } from './task115RegisterFixture';
 
 const a='query-subquery-in-join-condition',b='query-intermediate-names',c='register-key-dimension-index';
 const program='Procedure Test()\nQ = "SELECT X INTO Wrong FROM (SELECT X FROM T) Bad JOIN U ON X IN (SELECT X FROM V)";\nEndProcedure';
-export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format115) {
-	const jar=format?process.env.MD_SPARROW_JAR:undefined;
-	assert.ok(!format||jar);
+export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format115, hosted = false) {
+	const runtime = format ? pinnedWorkspaceJar(process.env.MD_SPARROW_JAR, hosted) : undefined;
 	const f=format?await registerFixture115(format):undefined;
 	const file=(format==='edt'?'src/':'')+'query-task115.bsl';
 	const files:Record<string,string> = f ? {...f.files} : {[file]:'\uFEFF'+program,
 		'Configuration.xml': '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"><Configuration><Properties><Name>Test</Name></Properties></Configuration></MetaDataObject>'};
-	if(jar){
+	if(runtime){
 		files['.vscode/settings.json']=JSON.stringify({
 			'1c-platform-tools.components.path.metadataJar':'',
 			'1c-platform-tools.components.autoload.metadataJar':false,
-			'1c-platform-tools.components.path.java':process.env.MD_SPARROW_JAVA??'java',
+			'1c-platform-tools.components.path.java':runtime.java,
 			'1c-platform-tools.components.autoload.java':false,
 		});
 	}
@@ -167,6 +167,13 @@ export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format1
 		const movSide=vscode.Uri.file(path.join(root,f.movSide));
 		await fs.mkdir(path.dirname(movSide.fsPath),{recursive:true});
 		await fs.writeFile(movSide.fsPath,f.indexXml('AccumulationRegister','Movements',['Склад','Организация']));
+		if (format === 'edt') {
+			const selector = pool.storeClient!.prepareSelection({ kind: 'metadata', project: known.project, file: movSide.fsPath });
+			try {
+				const selected = await selector.resolve();
+				assert.deepEqual([...selected.uris], [canonicalFileUri(vscode.Uri.file(path.join(root, f.mov)).toString())]);
+			} finally { selector.dispose(); }
+		}
 		await notify(movSide,true,'sidecar create');
 		assert.ok(!(await current.getIssues({ruleId:c})).issues.some(i=>ownerKey(vscode.Uri.parse(i.location.uri).fsPath) === ownerKey(f.mov)), 'stale warning survived sidecar create');
 		assert.deepEqual(await rows(f.mov),[ownerKey(f.prices)]);
@@ -194,6 +201,6 @@ export async function verifyTask115Imports(moveFolder:MoveFolder,format?:Format1
 		await current.updateRuleSelection(root,[{ruleIds:[c],enabled:false}]);
 		assert.equal((await current.scanProject(root)).status,'noApplicableRules');
 		assert.deepEqual((await current.getIssues({ruleId:c,projectKey:projectKeyOf(root)})).issues,[]);
-	}, {prepare: async (_root, storage) => { if (jar) { await verifiedJar115(storage, jar); } },
+	}, {prepare: async (_root, storage) => { await runtime?.install(storage); },
 		afterService: stopMdSparrowResidents});
 }

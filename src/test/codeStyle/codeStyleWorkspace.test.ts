@@ -2195,9 +2195,10 @@ suite('Code Style: интеграция в рабочей области VS Code
 	});
 	for (const format of ['designer','edt'] as const) {
 		test('#115 C8/C9 '+format+': genuine pinned JAR, Data/Compute/Store, sidecar и сохранение', async function () {
-			if (!process.env.MD_SPARROW_JAR) { this.skip(); }
+			const hosted = format === 'edt' && !process.env.MD_SPARROW_JAR && await inventorySaveCiOptIn();
+			if (!process.env.MD_SPARROW_JAR && !hosted) { this.skip(); }
 			this.timeout(180_000);
-			await verifyTask115Imports(setTestFolders,format);
+			await verifyTask115Imports(setTestFolders,format,hosted);
 		});
 	}
 

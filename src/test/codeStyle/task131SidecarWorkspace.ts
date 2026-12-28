@@ -7,6 +7,9 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { canonicalFileUri, keyOfPath, projectKeyOf } from '../../features/codeStyle/core/identity';
+import { IssuesTreeProvider } from '../../features/codeStyle/presentation/issuesTreeProvider';
+import type { IssuesTreeNode } from '../../features/codeStyle/presentation/issuesTreeModel';
+import type { CodeStyleService } from '../../features/codeStyle/service';
 import { stopMdSparrowResidents } from '../../features/metadata/mdSparrowRunner';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { issueChannel } from './issue50Workspace';
@@ -25,6 +28,25 @@ async function snapshot(tap: BroadcastChannel): Promise<Evidence> {
 	const response = once(tap, 'message', { signal: AbortSignal.timeout(10_000) });
 	tap.postMessage('snapshot');
 	return ((await response)[0] as { data: Evidence }).data;
+}
+
+/** Open the same tree provider as the panel, after the scan; follow its async Store-backed child notifications. */
+async function panelLeaves(service: CodeStyleService, extension: vscode.Uri) {
+	const tree = new IssuesTreeProvider(service, extension, 'severity'), events = new EventEmitter();
+	const sub = tree.onDidChangeTreeData(() => events.emit('changed'));
+	const walk = (node: IssuesTreeNode): Extract<IssuesTreeNode, { kind: 'issue' }>[] => {
+		if (node.kind === 'issue') { return [node]; }
+		if (node.kind === 'group' && node.key !== 'error' || node.kind === 'rule' && node.ruleId !== id) { return []; }
+		return tree.getChildren(node).flatMap(walk);
+	};
+	const signal = AbortSignal.timeout(10_000);
+	try {
+		for (;;) {
+			const leaves = tree.getChildren().flatMap(walk);
+			if (leaves.length) { return leaves.map(leaf => leaf.issue); }
+			await once(events, 'changed', { signal });
+		}
+	} finally { sub.dispose(); tree.dispose(); }
 }
 
 /** Observe the genuine Git/filesystem watcher's completion; do not invoke its endpoint or bypass the scheduler. */
@@ -56,7 +78,7 @@ export async function verifySidecarWorkspace(jar?: string, hosted = false) {
 			'1c-platform-tools.components.autoload.java': false, '1c-platform-tools.components.autoload.metadataJar': false }),
 	};
 	const modes = globalSettings(['codeStyle.projectCheckModes']);
-	await withWorkspaceImport({ files, moveFolder: setTestFolders }, async ({ root, pool, current, known, importScripts, start }) => {
+	await withWorkspaceImport({ files, moveFolder: setTestFolders }, async ({ root, ctx, pool, current, known, importScripts, start }) => {
 		const projectKey = projectKeyOf(root), file = (relative: string) => vscode.Uri.file(path.join(root, relative));
 		const uri = (relative: string) => canonicalFileUri(file(relative).toString());
 		const ownerUri = uri(owner), moduleUri = uri(moduleFile), sideUri = uri(side);
@@ -86,7 +108,7 @@ export async function verifySidecarWorkspace(jar?: string, hosted = false) {
 			const expected = [1, 19, 1, 22]; // «Значение = Ссылка.Код;»: exactly Код, 1-based, end exclusive.
 			assert.deepEqual(page.result.items.map(i => [i.ruleId, keyOfPath(i.file), i.range.start.line, i.range.start.column,
 				i.range.end.line, i.range.end.column]), [[id, keyOfPath(moduleFile), ...expected]]);
-			const leaves = await current.getIssueTreeIssues({ projectKey, uri: moduleUri, grouping: 'severity', groupKey: 'error', ruleId: id });
+			const leaves = await panelLeaves(current, ctx.extensionUri);
 			assert.deepEqual(leaves.map(i => [i.ruleId, canonicalFileUri(i.location.uri), i.location.range.start.line + 1,
 				i.location.range.start.character + 1, i.location.range.end.line + 1, i.location.range.end.character + 1]),
 			[[id, moduleUri, ...expected]]);
@@ -94,6 +116,7 @@ export async function verifySidecarWorkspace(jar?: string, hosted = false) {
 		};
 		try {
 			await published();
+			assert.equal(store.facts['metadataInventories'].size, 0, 'Transient Host scan inventory must have finished.');
 			const initialProof = await snapshot(tap);
 			const [pair] = await store.getPairStates({ projectKey, ruleId: id, uri: moduleUri });
 			assert.ok(pair && initialProof.reads > 0, 'Cold MD-Sparrow cf-md-object-get must have read the actual owner.');
