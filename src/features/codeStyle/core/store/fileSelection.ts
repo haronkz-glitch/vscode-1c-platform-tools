@@ -6,13 +6,41 @@ import { filePath } from '../../sources/project/sourcePaths';
 import { canonicalFileUri } from '../identity';
 
 export type Selector = { kind: 'directory'; file: string } | { kind: 'metadata'; file: string; project: ProjectRef };
-export type Selection = { uris: Set<string>; projects: Set<string>; indexed: boolean };
+export type Selection = { uris: Set<string>; projects: Set<string>; indexed: boolean; directoryInputs?: Map<string, { scopes: Set<string>; indexed: boolean }> };
 export function selection(): Selection { return { uris: new Set(), projects: new Set(), indexed: false }; }
 export function mergeSelection(into: Selection, from: Selection) {
 	for (const uri of from.uris) { into.uris.add(uri); }
 	for (const project of from.projects) { into.projects.add(project); }
 	into.indexed ||= from.indexed;
+	if (from.directoryInputs) {
+		for (const [uri, entry] of from.directoryInputs) {
+			const input = directoryInput(into, uri);
+			for (const project of entry.scopes) { input.scopes.add(project); }
+			input.indexed ||= entry.indexed;
+		}
+	}
 	return into;
+}
+
+function directoryInput(found: Selection, uri: string) {
+	const inputs = found.directoryInputs ??= new Map();
+	let entry = inputs.get(uri);
+	if (!entry) { inputs.set(uri, entry = { scopes: new Set<string>(), indexed: false }); }
+	return entry;
+}
+
+/** A child recreated while a directory selection was pending is not part of that deletion. */
+export function omitRecreated(found: Selection, survives: (uri: string) => boolean): Selection {
+	const remaining = selection();
+	for (const uri of found.uris) {
+		if (survives(uri)) { continue; }
+		remaining.uris.add(uri);
+		const input = found.directoryInputs?.get(uri);
+		if (!input) { continue; }
+		for (const project of input.scopes) { remaining.projects.add(project); }
+		remaining.indexed ||= input.indexed;
+	}
+	return remaining;
 }
 
 /** Bounded collector shared by the initial snapshots and transient first readers, not a history of paths. */
@@ -33,8 +61,15 @@ export class FileSelector {
 		const source = changed!.sourceForFile(file);
 		return !!source && isObjectDescription(source, file) && changed!.allowsFile(source, 'metadata', file);
 	}
-	add(uri: string, project?: string) {
-		this.found.uris.add(canonicalFileUri(uri));
+	add(uri: string, project?: string, indexed = false) {
+		uri = canonicalFileUri(uri);
+		this.found.uris.add(uri);
+		this.found.indexed ||= indexed;
+		if (this.query.kind === 'directory') {
+			const input = directoryInput(this.found, uri);
+			input.indexed ||= indexed;
+			if (project) { input.scopes.add(project); }
+		}
 		if (project) { this.found.projects.add(project); }
 	}
 	input(uri: string, project: string) { if (this.matches(uri)) { this.add(uri, project); } }

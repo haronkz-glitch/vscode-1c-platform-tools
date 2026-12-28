@@ -1,3 +1,5 @@
+import * as fileFacts from '../../features/codeStyle/core/store/fileFacts';
+import * as fileSelection from '../../features/codeStyle/core/store/fileSelection';
 import * as issueRows from '../../features/codeStyle/core/store/issueRows';
 import * as pairRows from '../../features/codeStyle/core/store/pairRows';
 import * as scanHistory from '../../features/codeStyle/core/store/scanHistory';
@@ -275,7 +277,7 @@ suite('Code Style: нагрузка индекса', () => {
 				'../checkScope': checkScope, '../sourceScope': sourceScope, './contracts': contracts,
 				'../gitCoverage': gitCoverage, '../../sources/project/sourcePaths': projects };
 			const inputIndex = await loadSubject('core/store/inputIndex.ts', { '../sourceVersion': sourceVersion }, globals);
-			const freshness = await loadSubject('core/store/freshness.ts', { ...shared, './inventoryInputs': inventoryInputs, './inputIndex': inputIndex, './reuseEnvironment': reuseEnvironment }, globals);
+			const freshness = await loadSubject('core/store/freshness.ts', { ...shared, './fileFacts': fileFacts, './fileSelection': fileSelection, './inventoryInputs': inventoryInputs, './inputIndex': inputIndex, './reuseEnvironment': reuseEnvironment }, globals);
 			const owner = await loadSubject('core/store/results.ts', { ...shared, './issueRows':issueRows,'./pairRows':pairRows,'./scanHistory':scanHistory,'./issueIndex': { IssueIndex: MeasuredIndex },
 				'./scanSummary': scanSummary, '../gitCoverage': gitCoverage, './resultCoverage': resultCoverage }, globals);
 			const subject = await loadSubject<{ IssueStore: typeof IssueStore }>('core/issueStore.ts', {

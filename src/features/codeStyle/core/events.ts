@@ -1,4 +1,4 @@
-import type { Selection } from './store/fileSelection';
+import { omitRecreated, type Selection } from './store/fileSelection';
 import type { SliceLookup } from '../workers/dataProtocol';
 import { lstat } from 'node:fs/promises';
 import { formAt, contentName } from '../sources/forms/formPaths';
@@ -591,10 +591,8 @@ export class CodeStyleEvents implements vscode.Disposable {
 			let found: Selection;
 			try { await selector.resolve(); found = selector.result(); } finally { selector.dispose(); }
 			if (this.disposed || !currentDeletion()) { return; }
-			for (const candidate of found.uris) {
-				const file = vscode.Uri.parse(candidate).fsPath;
-				if ([...survivors].some(path => sameOrUnder(file, path))) { found.uris.delete(candidate); }
-			}
+			const live = [...survivors];
+			if (live.length) { found = omitRecreated(found, candidate => live.some(path => sameOrUnder(vscode.Uri.parse(candidate).fsPath, path))); }
 			const scheduled = new Map<KnownProject, string[]>();
 			const affected = this.store.applyFileChange(() => {
 				const removed = this.store.removeDirectory(id, found);
@@ -614,10 +612,10 @@ export class CodeStyleEvents implements vscode.Disposable {
 				return removed || scheduled.size ? pairs : undefined;
 			});
 			if (!affected) { return; }
-			this.existence.set(id, false);
+			this.existence.set(id, live.length > 0);
 			const covered = new Set<string>();
 			for (const [entry, keys] of scheduled) {
-				if (sameOrUnder(entry.project.root, uri.fsPath)) { this.scheduler.cancelProject(entry.project.key); }
+				if (sameOrUnder(entry.project.root, uri.fsPath) && !live.some(file => sameOrUnder(file, entry.project.root))) { this.scheduler.cancelProject(entry.project.key); }
 				if (!this.modes?.signal(entry.project.key, undefined, undefined, uri.fsPath, true) && keys.length && this.projects.auto(entry)) {
 					this.scheduler.scheduleSources(entry.project.root, keys);
 					for (const key of keys) { covered.add(key); }

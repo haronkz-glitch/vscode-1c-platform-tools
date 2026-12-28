@@ -275,14 +275,8 @@ export function serveData() {
 			case 'file': reads.fileChanged(msg.file, msg.structural); break;
 			case 'dirty': if (msg.dirty) { dirty.add(msg.uri); } else { dirty.delete(msg.uri); } break;
 			case 'generations':
-				for (const fact of msg.files) {
-					generations.set(fact.uri, fact.fileGeneration);
-					// A sidecar changes an owner's logical DTO even when the descriptor's bytes did not change.
-					if (fact.effect === 'owner') {
-						const path = sourcePlatform.filePath(fact.uri);
-						if (path) { reads.fileChanged(path, false); }
-					}
-				}
+				// Logical owner generations invalidate tickets, not the bytes of an unchanged MD operation.
+				for (const fact of msg.files) { generations.set(fact.uri, fact.fileGeneration); }
 				break;
 			case 'revision': revisions.set(msg.key, msg.revision); break;
 			case 'interrupt': reads.interrupt(); break;

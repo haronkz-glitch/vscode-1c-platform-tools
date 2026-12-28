@@ -1,6 +1,7 @@
 import { callbackEngine } from './callbackEngine';
 import * as formPaths from '../../features/codeStyle/sources/forms/formPaths';
 import { TargetInputs, sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
+import * as fileSelection from '../../features/codeStyle/core/store/fileSelection';
 import * as layoutOwnership from '../../features/codeStyle/core/store/layoutOwnership';
 import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
 import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
@@ -161,7 +162,7 @@ suite('Code Style: события', () => {
 				return { isFile: () => true };
 			} },
 			vscode: api, '../../../shared/projectLayout': layout, './identity': identity, '../../../shared/logger': { logger },
-			'./store/layoutOwnership': layoutOwnership, './sourcePlatform': sourcePlatform,
+			'./store/fileSelection': fileSelection, './store/layoutOwnership': layoutOwnership, './sourcePlatform': sourcePlatform,
 			'../git/gitMarkerWatch': { watchGitTopology: () => new vscode.Disposable(() => undefined) },
 			'../../metadata/metadataFileChanges': { onDidChangeMetadataFiles: metadata.event },
 			'../../../shared/projectLayoutWatch': {
@@ -1269,13 +1270,32 @@ suite('Code Style: события', () => {
 		deleted.fire(vscode.Uri.file(path.join(e.root, 'foreign.txt')));
 		assert.deepStrictEqual(calls, []);
 		deleted.fire(directory);
+		await settle();
 		assert.deepStrictEqual(calls, [0]);
 		assert.ok(!e.store.tracksUri(e.target.uri));
 		deleted.fire(directory);
+		await settle();
 		assert.deepStrictEqual(calls, [0]);
 		deleted.fire(vscode.Uri.file(e.dir));
+		await settle();
 		assert.deepStrictEqual(calls, [0, 0]);
 		assert.deepStrictEqual(scopes, [[e.root, [e.target.sourceKey]], [e.root, [e.target.sourceKey]]]);
+	});
+	test('#131: пересозданный потомок переживает прежнее удаление каталога, но не следующее', async () => {
+		const target = vscode.Uri.parse(e.target.uri), directory = vscode.Uri.joinPath(target, '..');
+		assert.ok(await e.store.deactivatePair(await e.ticket()));
+		deleted.fire(directory);
+		created.fire(target);
+		await settle();
+		const generation = e.store.fileGeneration(e.target.uri);
+		assert.ok(await e.store.commit(await e.ticket(2), [e.issue('recreated')]));
+		deleted.fire(directory);
+		await settle();
+		assert.strictEqual(e.store.fileGeneration(e.target.uri), generation + 1);
+		assert.deepStrictEqual(e.store.getIssues(), []);
+		deleted.fire(directory);
+		await settle();
+		assert.strictEqual(e.store.fileGeneration(e.target.uri), generation + 1);
 	});
 	test('0058: та же версия после ошибки чтения повторно назначает зависимую пару', async () => {
 		const uri = vscode.Uri.file(await e.write('settings.json', '{}'));

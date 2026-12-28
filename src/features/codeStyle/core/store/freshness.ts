@@ -611,27 +611,27 @@ export class Freshness {
 		for (const items of [this.bases, this.skipped]) {
 			for (const { uris, ticket } of items.values()) {
 				if (selector.matches(uris.target, ticket.target)) {
-					selector.add(uris.target, ticket.projectKey); selector.found.indexed = true;
+					selector.add(uris.target, ticket.projectKey, true);
 				}
 				if (query.kind === 'directory') {
 					for (const uri of uris.indexed) {
-						if (selector.matches(uri)) { selector.add(uri, ticket.projectKey); selector.found.indexed = true; }
+						if (selector.matches(uri)) { selector.add(uri, ticket.projectKey, true); }
 					}
 				} else {
 					for (const dep of ticket.dependencies) {
 						const uri = uris.keys.get(dep.uri)!;
-						if (selector.matches(uri)) { selector.add(uri, ticket.projectKey); selector.found.indexed = true; }
+						if (selector.matches(uri)) { selector.add(uri, ticket.projectKey, true); }
 					}
 				}
 			}
 		}
 		// A proven owner may also be read by a different live scope; locations alone do not count.
 		for (const uri of selector.found.uris) {
-			for (const project of this.active.get(uri)?.keys() ?? []) { selector.found.projects.add(project); }
+			for (const project of this.active.get(uri)?.keys() ?? []) { selector.add(uri, project); }
 			for (const skip of [false, true]) {
 				for (const [, { ticket, uris }] of this.forUri(uri, skip)) {
 					if (uris.target === uri || ticket.dependencies.some(dep => uris.keys.get(dep.uri) === uri)) {
-						selector.found.projects.add(ticket.projectKey);
+						selector.add(uri, ticket.projectKey);
 					}
 				}
 			}

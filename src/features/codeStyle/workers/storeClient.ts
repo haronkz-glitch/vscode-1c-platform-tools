@@ -259,6 +259,7 @@ export class StoreClient {
 		const result = () => remote && this.storeGeneration === selectedGeneration ? mergeSelection(mergeSelection(selection(), watch.found), remote) : watch.found;
 		return { result, dispose: watch.dispose, resolve: async () => {
 			for (let attempt = 0; attempt < 2; attempt++) {
+				if (this.disposed) { throw unavailable(); }
 				if (!this.worker) { return watch.found; }
 				const generation = this.storeGeneration;
 				try {
@@ -530,10 +531,10 @@ export class StoreClient {
 	projectGeneration(...args: Parameters<Freshness['projectGeneration']>) { return this.facts.projectGeneration(...args); }
 	ruleGeneration(...args: Parameters<Freshness['ruleGeneration']>) { return this.facts.ruleGeneration(...args); }
 	checkScope(...args: Parameters<Freshness['checkScope']>) { return this.facts.checkScope(...args); }
-	retainInput(...args: Parameters<Freshness['retainInput']>) { return this.facts.retainInput(...args); }
+	retainInput(...args: Parameters<Freshness['retainInput']>) { this.clock(args[0]); return this.facts.retainInput(...args); }
 	isDirtyFile(...args: Parameters<Freshness['isDirtyFile']>) { return this.facts.isDirtyFile(...args); }
 	watchMetadataTargets(...args: Parameters<Freshness['watchMetadataTargets']>) { return this.facts.watchMetadataTargets(...args); }
-	ticket(...args: Parameters<Freshness['ticket']>) { return this.facts.ticket(...args); }
+	ticket(...args: Parameters<Freshness['ticket']>) { this.clock(args[0].projectKey); return this.facts.ticket(...args); }
 	publishInputChanges(publish: Freshness['publish']) { this.facts.publish = publish; }
 	private patch(scan: ScanResult, requested?: ScanResult['requested']): ScanPatch {
 		const { status, complete } = scan;
