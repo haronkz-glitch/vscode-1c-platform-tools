@@ -344,8 +344,9 @@ export function serveStore() {
 							if (run.identity.projectKey === key && run.identity.projectGeneration !== store.projectGeneration(key)) { closeRun(id); }
 						}
 					}
-					store.observeControl(key);
-					if (msg.clock) { barriers.set(key, { clock: msg.clock, applied: msg.revision }); }
+					// A final acknowledgment advances history via recordScan itself. A duplicate has no history revision.
+					if (method !== 'confirmFinal') { store.observeControl(key); }
+					if (msg.clock) { barriers.set(key, { clock: msg.clock, applied: Math.max(barriers.get(key)?.applied ?? 0, msg.revision) }); }
 					for (const [op, work] of pending) { tryCommit(op, work); }
 					for (const wake of delayed) { wake(); }
 					return;
