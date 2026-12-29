@@ -36,6 +36,7 @@ export async function withReadParams<T>(payload: MdSparrowParams | QueryTablesBa
 
 export abstract class MetadataReadCache implements vscode.Disposable {
 	abstract environment(project: ProjectRef, token: Token): Promise<MetadataReadEnvironment>;
+	publishedEnvironment?(project: ProjectRef, token: Token): Promise<MetadataReadEnvironment> | undefined;
 	protected abstract run: typeof runMdSparrow;
 	protected abstract watchSupport(directory: string): vscode.Disposable;
 

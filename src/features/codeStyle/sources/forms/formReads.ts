@@ -89,19 +89,34 @@ export class FormsReader extends BslMetadata {
 		return file !== undefined && this.reads.hasReady(formCacheIdentity(project, target.sourceKey, file));
 	}
 
+	protected hasCfeDescriptor(source: SourceRef, location: NonNullable<ReturnType<typeof formAt>>) {
+		// Embedded EDT forms have no independent descriptor; their owner's flag is not form evidence.
+		return source.kind === 'extension' && (!location.ownerFile || !sameFile(location.descriptor, location.ownerFile));
+	}
+
 	async readFormModel(project: ProjectRef, target: TargetDescriptor, token: CancellationToken, early?: EarlyFormRead): Promise<FormContentModel> {
+		return (await this.readFormModelSnapshot(project, target, token, { early })).model;
+	}
+
+	protected async readFormModelSnapshot(project: ProjectRef, target: TargetDescriptor, token: CancellationToken,
+		{ early, confirmed }: { early?: EarlyFormRead; confirmed?: Promise<void> }) {
 		checkCancellation(token);
 		const { source, file, metadata, location, version } = this.admitted(project, target);
 		const { paths } = sourceInputs(project);
 		paths.resolve(source.entry).admit(source.key);
-		// Embedded EDT forms have no independent descriptor; their owner's flag is not form evidence.
-		const hasCfeDescriptor = source.kind === 'extension' && (!location.ownerFile || !sameFile(location.descriptor, location.ownerFile));
+		const hasCfeDescriptor = this.hasCfeDescriptor(source, location);
 		if (hasCfeDescriptor || early) { paths.resolve(location.descriptor).admit(source.key); }
 		const schemaVersion = source.format === 'edt' ? '' : await this.metadataProvider.schemaVersion(project, source, target);
 		if (source.format === 'designer' && !schemaVersion) {
 			throw new SourceDataError('unsupportedSource', 'Не подтверждена версия XML-схемы формы.');
 		}
-		const environment = await this.reads.environment(project, token);
+		const published = confirmed && this.reads.publishedEnvironment?.(project, token);
+		if (confirmed && !published) {
+			await confirmed;
+			checkCancellation(token);
+		}
+		const environment = await (published ?? this.reads.environment(project, token));
+		checkCancellation(token);
 		const observed = this.reads.propertyFiles(project.key, file, source.entry, source.root);
 		const descriptor = this.reads.files([location.descriptor]);
 		const { origin, current, assertVersion } = await formVersions(source, {
@@ -127,6 +142,7 @@ export class FormsReader extends BslMetadata {
 			return model;
 		};
 
+		checkCancellation(token);
 		const model = await this.reads.cached(formCacheIdentity(project, source.key, file),
 			[version, metadata.configurationVersion, schemaVersion, environment.stamp, environment.support, source.kind, origin, observed.stamp, descriptor.stamp],
 			[], token, current, async active => {
@@ -140,6 +156,6 @@ export class FormsReader extends BslMetadata {
 			});
 		checkCancellation(token);
 		current();
-		return model;
+		return { model, current, origin };
 	}
 }

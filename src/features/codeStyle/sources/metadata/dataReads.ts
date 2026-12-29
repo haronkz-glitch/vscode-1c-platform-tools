@@ -130,6 +130,10 @@ export class DataReads extends MetadataReadCache {
 		} };
 	}
 
+	override publishedEnvironment(project: { key: string }, token: CancellationToken) {
+		return this.environments.has(project.key) ? this.environment(project, token) : undefined;
+	}
+
 	async environment(project: { key: string }, token: CancellationToken) {
 		checkCancellation(token);
 		if (!this.environments.has(project.key)) { await this.control('initialize', project.key); }

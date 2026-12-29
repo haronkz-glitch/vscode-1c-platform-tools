@@ -11,16 +11,18 @@ import { createConfigurationCache, TargetSources } from '../../features/codeStyl
 import { FormReadAhead } from '../../features/codeStyle/execution/formModelInput';
 import { runTarget } from '../../features/codeStyle/execution/targetRunner';
 import { DataSession } from '../../features/codeStyle/workers/dataSession';
-import { allowed, dataRequest, usage, type Payload, type Ref } from '../../features/codeStyle/workers/dataProtocol';
+import { allowed, dataRequest, usage, type Payload, type Ref, type Usage } from '../../features/codeStyle/workers/dataProtocol';
 import type { SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
 import {objectType,valueType} from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
-import { canonicalFileUri, compareText, keyOfPath } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, compareText, keyOfPath, targetKeyOf } from '../../features/codeStyle/core/identity';
 import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
 import type { FormPartSelection } from '../../features/codeStyle/contracts/form';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
-import { diskVersion, sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
+import { diskVersion, sourceInputs, stale } from '../../features/codeStyle/sources/freshness/inputs';
+import { persistedVersion, SourceDataError } from '../../features/codeStyle/core/sourceVersion';
+import { groupOf } from '../../features/codeStyle/sources/freshness/inputGroups';
 import { fileUri } from '../../features/codeStyle/sources/project/sourcePaths';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { metadataWriter } from './roleRightsFormats';
@@ -46,23 +48,33 @@ class CountingJava extends MetadataReadCache {
     beforeReturn?: () => Promise<void>;
     dto = bigDto;
     configuration?: { compatibilityMode?: string };
+    beforeConfiguration?: () => Promise<void>;
+    descriptor?: string;
+    formXml?: string;
     error?: string;
     async environment() { return {runtime:{java:'fixture',javaVersion:21,jarPath:'fixture.jar'}, stamp:1,support:true,current() {}}; }
     protected watchSupport() {return {dispose() {}};}
-    protected run: typeof runMdSparrow = async (_runtime, args) => {
+    run: typeof runMdSparrow = async (_runtime, args) => {
         const params = JSON.parse(await fs.readFile(args[args.indexOf('--params') + 1], 'utf8'));
         if (params.op === 'cf-configuration-properties-get' && this.configuration) {
+            await this.beforeConfiguration?.();
             const dto = { name: 'Test', version: '1.0.0', usePurposes: [], ...this.configuration };
             return { exitCode: 0, stdout: JSON.stringify(dto), stderr: '' };
         }
+        if (params.op === 'cf-md-object-get' && this.descriptor) {
+            assert.equal(keyOfPath(params.objectXml), keyOfPath(this.descriptor));
+            return { exitCode: 0, stdout: JSON.stringify({ kind: 'Form', internalName: 'Editor', objectBelonging: 'Own' }), stderr: '' };
+        }
         assert.equal(params.op, 'cf-form-content-get');
+        if (this.formXml) { assert.equal(keyOfPath(params.formXml), keyOfPath(this.formXml)); }
         this.invocations++;
+        const { error, dto } = this;
         await this.beforeReturn?.();
-        return this.error ? {exitCode:1,stdout:'',stderr:this.error} : {exitCode:0,stdout:JSON.stringify(this.dto),stderr:''};
+        return error ? {exitCode:1,stdout:'',stderr:error} : {exitCode:0,stdout:JSON.stringify(dto),stderr:''};
     };
 }
 
-async function setup(e: Environment, reads: CountingJava) {
+async function setup(e: Environment, reads: MetadataReadCache) {
     const write = metadataWriter(e.write, 'designer');
     await write('Configuration','Configuration',1,'<Catalog>Goods</Catalog>');
     await write('Catalog','Goods',2,'<Form>Editor</Form>');
@@ -74,7 +86,7 @@ async function setup(e: Environment, reads: CountingJava) {
     assert.deepEqual(listing.errors, []);
     assert.equal(listing.targets.length, 1);
     const target = listing.targets[0];
-    return {target,provider,file};
+    return {target,provider,file,metadata};
 }
 
 const bindings = 'form-command-handler-binding';
@@ -124,7 +136,10 @@ suite('#134: контекст формы BSL в DataSession', () => {
                 reasons: own ? [] : ['Неполный состав формы или неизвестная базовая форма.'] } }] };
     }
 
-    async function fixture(e: Environment, reads: CountingJava, extension: boolean) {
+    type Layout = 'cf' | 'edt' | 'cfe' | 'cold';
+    async function fixture(e: Environment, reads: CountingJava, layout: Layout) {
+        const extension = layout === 'edt';
+        if (layout === 'cfe') { e.project.layout.configuration!.isExtension = true; }
         const directory = extension ? 'extension/src/Catalogs/Goods/Forms/Editor/' : 'Catalogs/Goods/Forms/Editor/Ext/';
         if (extension) {
             e.project.layout.extensions = [{ dir: path.join(e.dir, 'extension'), name: 'Ext', format: 'edt', isExtension: true }];
@@ -133,7 +148,57 @@ suite('#134: контекст формы BSL в DataSession', () => {
             await write('Catalog', 'Goods', 2, '<forms name="Editor"/>', '<objectBelonging>Own</objectBelonging>');
             await e.write(directory + 'Form.form', '<Form/>');
         }
-        const { provider } = await setup(e, reads);
+        const work: Promise<unknown>[] = [];
+        function track<T>(task: Promise<T>) {
+            work.push(task.catch(() => {}));
+            return task;
+        }
+        const runtime = { runtime: { java: 'fixture', javaVersion: 21, jarPath: 'fixture.jar' }, stamp: 1, support: true, storage: e.dir };
+        const initializations: string[] = [], probed = deferred<void>();
+        const cache: unknown[][] = [];
+        const data = new class extends DataReads {
+            protected override readonly run = reads.run;
+            override read(...args: Parameters<DataReads['read']>) { return track(super.read(...args)); }
+            override publishedEnvironment(...args: Parameters<DataReads['publishedEnvironment']>) {
+                const result = super.publishedEnvironment(...args);
+                probed.resolve();
+                return result;
+            }
+        }(async (kind, key) => {
+            if (kind === 'initialize') {
+                initializations.push(key);
+                data.set(key, runtime);
+            }
+        });
+        const cached = data.cached.bind(data);
+        data.cached = (...args) => {
+            if (args[0].includes('cf-form-content-get')) { cache.push([args[0], args[1], args[2]]); }
+            return cached(...args);
+        };
+        if (layout !== 'cold') { data.set(e.project.key, runtime); }
+        const { provider, target: form, metadata } = await setup(e, data);
+        const model = deferred<unknown>(), checking = deferred<void>(), accepted = deferred<void>();
+        const required = deferred<string[]>();
+        let attempts = 0;
+        const read = provider['readFormModelSnapshot'].bind(provider);
+        provider['readFormModelSnapshot'] = (...args) => {
+            attempts++;
+            const result = track(read(...args));
+            void result.then(() => model.resolve(undefined), error => model.resolve(error));
+            return result;
+        };
+        const context = provider.readBslFormContext.bind(provider);
+        provider.readBslFormContext = (...args) => {
+            const group = groupOf(args[2])!, inputs = group.inputs!;
+            const checked = inputs.checked.bind(inputs);
+            inputs.checked = uris => {
+                const result = track(checked(uris));
+                if (uris === group.uris) { checking.resolve(); }
+                else if (inputs.files.get(inputs.targetUri)?.checked) { required.resolve([...uris]); }
+                return result;
+            };
+            return context(...args);
+        };
         const module = await e.write(directory + (extension ? 'Module.bsl' : 'Form/Module.bsl'), emptyModule);
         const listing = await new BslSourceProvider().enumerate(e.project, { files: [fileUri(module)] }, token);
         assert.deepEqual(listing.errors, []);
@@ -144,6 +209,8 @@ suite('#134: контекст формы BSL в DataSession', () => {
             descriptor: path.join(e.dir, extension ? 'extension/src/Catalogs/Goods/Goods.mdo' : 'Catalogs/Goods/Forms/Editor.xml'),
             module, root: path.join(e.dir, extension ? 'extension/src/Configuration/Configuration.mdo' : 'Configuration.xml'),
         };
+        reads.formXml = files.content;
+        if (layout === 'cfe') { reads.descriptor = files.descriptor; }
         const inputs = await Promise.all(Object.values(files).map(async (file, i) => ({
             uri: uriOf(file), generation: i + 1, version: await diskVersion(file), usages: [{ reason: 'direct' }],
         })));
@@ -154,48 +221,77 @@ suite('#134: контекст формы BSL в DataSession', () => {
         const operation = { operationId: 1, runId: 'context', projectKey: e.project.key, target, rules,
             indices: [1, 2, 3], flags: flags.buffer as SharedArrayBuffer };
         const started = deferred<string | null | undefined>(), release = deferred<void>();
-        let survey = false;
+        const sources = sourceInputs(e.project), accept = sources.accept.bind(sources);
+        sources.accept = (target, ref) => {
+            accept(target, ref);
+            if (target.sourceKind === 'form') { accepted.resolve(); }
+        };
+        const barriers = new Map<string, (expected?: string | null) => Promise<void>>();
+        const releases = [release];
         const session = new DataSession(operation, e.project, provider, createConfigurationCache(),
             uri => generations.get(uri) ?? 0, async (uri, expected) => {
-                if (!survey) { return; }
-                if (uri === uriOf(files.descriptor)) { started.resolve(expected); }
-                if (uri === uriOf(files.descriptor) || uri === uriOf(files.root)) { await release.promise; }
+                const barrier = barriers.get(uri);
+                if (barrier) { await track(barrier(expected)); }
             });
         function snapshot(...files: string[]) {
-            const sources = sourceInputs(e.project);
             const versions = new Map(files.map(file => [keyOfPath(file), inputs.find(i => i.uri === uriOf(file))!.version]));
             sources.revision = () => 0;
             sources.surveys.set(target.sourceKey, { id: sources.nextSurvey(), revision: 0, versions,
                 includes: () => true, excluded: new Set() });
-            survey = true;
         }
         function request(reader = 'alpha', names = ['Title'], dynamic = false) {
             const part = { section: 'callArguments', filter: { names } } as FormPartSelection;
-            return session.request(reader, { kind: 'readFormParts', selection: { select: [part] },
-                ...(dynamic && { dynamicContext: true as const }) });
+            return track(session.request(reader, { kind: 'readFormParts', selection: { select: [part] },
+                ...(dynamic && { dynamicContext: true as const }) }));
         }
-        async function finish(...statuses: ('completed' | 'skipped' | 'cancelled')[]) {
+        async function finish(...statuses: Usage['status'][]) {
             const { proofs } = await session.finish(statuses.map((status, i) => ({
                 ...rules[i], ruleId: rules[i].id, status, usedInputs: [],
             })));
             assert.deepEqual(proofs.map(p => p.error), statuses.map(() => undefined));
             return proofs;
         }
-        return { reads, provider, session, files, inputs, generations, request, finish, snapshot, started, release, flags };
+        async function retry(status: 'stale' | 'error' | 'cancelled') {
+            const [proof] = await finish(status);
+            assert.deepEqual(proof.retryInputs.sort(byUri), inputs.filter(i => i.uri !== uriOf(files.module))
+                .map(({ uri, generation }) => ({ uri, generation })));
+        }
+        function hold(file: string, after?: (expected?: string | null) => Promise<void>) {
+            barriers.set(uriOf(file), async expected => {
+                started.resolve(expected);
+                await release.promise;
+                await after?.(expected);
+            });
+        }
+        async function early() {
+            snapshot(files.descriptor);
+            hold(files.descriptor);
+            const java = holdJava(reads);
+            releases.push(java.release);
+            const pending = request();
+            assert.equal(await within(started.promise), await diskVersion(files.descriptor));
+            await within(java.started.promise);
+            return { pending, respond: java.release.resolve };
+        }
+        const drain = async () => { for (const task of work) { await task; } };
+        return { reads, provider, session, files, inputs, generations, request, finish, snapshot, started, release, flags,
+            data, form, metadata, project: e.project, write: e.write, cache, initializations, early, retry, barriers, releases,
+            hold, model, checking, required,
+            accepted, track, drain, probed, get attempts() { return attempts; }, restore: () => { sources.accept = accept; } };
     }
 
-    function scenario(name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>, extension = false) {
+    function scenario(name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>, layout: Layout = 'cf') {
         test(name, async () => {
             const e = await environment(), reads = new CountingJava();
             const errors: unknown[] = [];
             let context: Awaited<ReturnType<typeof fixture>> | undefined;
             try {
-                context = await fixture(e, reads, extension);
+                context = await fixture(e, reads, layout);
                 await run(context);
             } catch (error) { errors.push(error); }
             finally {
-                await finishCleanups(errors, [() => context?.release.resolve(), () => context?.session.dispose(),
-                    () => reads.dispose(), e.cleanup]);
+                await finishCleanups(errors, [() => context?.releases.forEach(r => r.resolve()), () => context?.drain(),
+                    () => context?.session.dispose(), () => context?.restore(), () => context?.data.dispose(), () => reads.dispose(), e.cleanup]);
             }
         });
     }
@@ -218,7 +314,15 @@ suite('#134: контекст формы BSL в DataSession', () => {
         f.generations.set(extra.uri, extra.generation);
         assert.deepEqual(await session.request('alpha', { kind: 'readMetadataProperties', object: owner.fullName }),
             { status: 'ready', complete: true, object: owner });
-        assert.deepEqual(await request(), reply([title]));
+        const { pending, respond } = await f.early();
+        let settled = false;
+        const done = () => { settled = true; };
+        void pending.then(done, done);
+        respond();
+        assert.equal(await within(f.model.promise), undefined);
+        assert.equal(settled, false, 'Запрос завершился до подтверждения дескриптора');
+        f.release.resolve();
+        assert.deepEqual(await pending, reply([title]));
         reads.configuration = { compatibilityMode: 'DontUse' };
         assert.deepEqual(await request('beta', ['Объект'], true), reply([object], 'DontUse'));
         assert.deepEqual(await request('alpha', ['Title', 'Объект']), reply([title, object]));
@@ -226,6 +330,198 @@ suite('#134: контекст формы BSL в DataSession', () => {
         const alpha = inputs.map(input => input.uri === uriOf(files.root)
             ? { ...input, inventory: true, usages: [{ reason: 'all' }, { reason: 'direct' }] } : input);
         assert.deepEqual(proofs.map(p => p.dependencies), [[...alpha, extra].sort(byUri), inputs, []]);
+    });
+
+    for (const conflict of [false, true]) {
+        scenario('#137: ошибка модели до ' + (conflict ? 'конфликта дескриптора' : 'подтверждения группы'), async f => {
+            f.reads.error = 'Первая попытка чтения';
+            const { pending, respond } = await f.early();
+            f.reads.error = undefined;
+            respond();
+            const failure = await within(f.model.promise);
+            assert.ok(failure instanceof SourceDataError);
+            assert.equal(failure.message, 'Первая попытка чтения');
+            if (conflict) { f.generations.set(uriOf(f.files.descriptor), 100); }
+            f.release.resolve();
+            await assert.rejects(pending, conflict ? { code: 'staleSource' } : { code: 'sourceReadFailed', message: failure.message });
+            await f.retry(conflict ? 'stale' : 'error');
+        });
+    }
+
+    scenario('#137: наблюдение отключено после получения модели до подтверждения группы', async f => {
+        const { pending, respond } = await f.early();
+        respond();
+        assert.equal(await within(f.model.promise), undefined);
+        f.data.sourceWatchChanged(f.project.key, false);
+        f.release.resolve();
+        await assert.rejects(pending, { code: 'staleSource' });
+        await f.retry('stale');
+    });
+
+    scenario('#137: конфликт поколения CF оставляет соседу ту же загрузку и готовую модель', async f => {
+        const { pending, respond } = await f.early();
+        f.generations.set(uriOf(f.files.descriptor), 100);
+        f.reads.dto = { ...bigDto, attributes: [] };
+        const joined = deferred<void>();
+        const other = f.track(f.provider.readFormModel(f.project, f.form, {
+            isCancellationRequested: false,
+            onCancellationRequested: (...args) => {
+                const sub = token.onCancellationRequested(...args);
+                joined.resolve();
+                return sub;
+            },
+        }));
+        await within(joined.promise);
+        assert.equal(f.cache.length, 2);
+        assert.deepEqual(f.cache[1], f.cache[0]);
+        f.release.resolve();
+        await assert.rejects(within(pending), { code: 'staleSource' });
+        await f.retry('stale');
+        respond();
+        const model = await other;
+        assert.deepEqual(model.records('attributes').map(row => row.name), ['Title', 'Объект']);
+        assert.equal(await f.provider.readFormModel(f.project, f.form, token), model);
+        assert.equal(f.reads.invocations, 1);
+    });
+
+    scenario('#137: отмена операции после подтверждения группы прекращает ожидание модели', async f => {
+        const { pending, respond } = await f.early();
+        f.release.resolve();
+        await within(f.accepted.promise);
+        Atomics.store(f.flags, 0, 1);
+        f.session.refresh();
+        await assert.rejects(within(pending), { code: 'cancelled' });
+        await f.retry('cancelled');
+        respond();
+    });
+
+    for (const [layout, key] of [['cf', 'content'], ['cf', 'root'], ['cfe', 'descriptor']] as const) {
+        scenario('#137: конфликт ' + layout + '/' + key + ' исключает обращение к готовой модели', async f => {
+            const ready = await f.provider.readFormModel(f.project, f.form, token);
+            assert.ok(ready.own);
+            assert.ok(f.provider.hasCachedFormModel(f.project, f.form));
+            assert.equal(f.attempts, 1);
+            assert.equal(f.cache.length, 1);
+            const file = f.files[key];
+            f.snapshot(file);
+            f.hold(file);
+            const pending = f.request();
+            assert.equal(await within(f.started.promise), await diskVersion(file));
+            await within(f.checking.promise);
+            const required = await within(f.required.promise);
+            assert.ok(required.includes(uriOf(file)));
+            assert.ok(!required.includes(uriOf(f.files.module)));
+            f.generations.set(uriOf(file), 100);
+            f.release.resolve();
+            await assert.rejects(pending, { code: 'staleSource' });
+            await f.retry('stale');
+            await f.drain();
+            assert.equal(f.attempts, 1);
+            assert.equal(f.cache.length, 1);
+            assert.equal(await f.provider.readFormModel(f.project, f.form, token), ready);
+            assert.equal(f.cache.length, 2);
+            assert.equal(f.reads.invocations, 1);
+        }, layout);
+    }
+
+    for (const conflict of [true, false]) {
+        scenario('#137: без среды при ' + (conflict ? 'конфликте' : 'подтверждении') + ' группы', async f => {
+            f.snapshot(f.files.descriptor);
+            f.hold(f.files.descriptor);
+            const pending = f.request();
+            assert.equal(await within(f.started.promise), await diskVersion(f.files.descriptor));
+            await within(f.probed.promise);
+            assert.deepEqual(f.initializations, []);
+            if (conflict) { f.generations.set(uriOf(f.files.descriptor), 100); }
+            f.release.resolve();
+            if (conflict) {
+                await assert.rejects(pending, { code: 'staleSource' });
+                await f.retry('stale');
+                await f.drain();
+                assert.deepEqual(f.initializations, []);
+            } else {
+                assert.deepEqual(await pending, reply([title]));
+                assert.deepEqual(f.initializations, [f.project.key]);
+                assert.deepEqual((await f.finish('completed'))[0].dependencies, f.inputs);
+            }
+        }, 'cold');
+    }
+
+    for (const failed of [true, false]) {
+        scenario('#137: конфликт дескриптора при ' + (failed ? 'ошибке' : 'задержке') + ' подтверждения корня', async f => {
+            const { descriptor, root } = f.files;
+            const rootRelease = deferred<void>(), rootStarted = deferred<string | null | undefined>();
+            f.releases.push(rootRelease);
+            f.snapshot(descriptor, root);
+            f.hold(descriptor);
+            f.barriers.set(uriOf(root), async expected => {
+                rootStarted.resolve(expected);
+                if (failed) { throw new SourceDataError('sourceReadFailed', 'Ошибка подтверждения корня'); }
+                await rootRelease.promise;
+            });
+            const pending = f.request();
+            assert.equal(await within(rootStarted.promise), await diskVersion(root));
+            assert.equal(await within(f.started.promise), await diskVersion(descriptor));
+            await within(f.checking.promise);
+            f.generations.set(uriOf(descriptor), 100);
+            f.release.resolve();
+            await assert.rejects(within(pending), { code: 'staleSource' });
+            await f.retry('stale');
+            rootRelease.resolve();
+            await f.drain();
+            assert.equal(f.attempts, 0);
+            assert.equal(f.cache.length, 0);
+        });
+    }
+
+    scenario('#137: отсутствие известного дескриптора при первом подтверждении', async f => {
+        const file = f.files.descriptor;
+        f.snapshot(file);
+        let actual: string | null | undefined;
+        f.hold(file, async expected => {
+            actual = await persistedVersion(uriOf(file), false, true);
+            if (actual !== expected) { stale(); }
+        });
+        const pending = f.request();
+        assert.equal(await within(f.started.promise), await diskVersion(file));
+        await fs.unlink(file);
+        f.release.resolve();
+        await assert.rejects(pending, { code: 'staleSource' });
+        assert.equal(actual, null);
+        await f.retry('stale');
+    });
+
+    scenario('#137: общий модуль и динамический контекст BSL разделяют чтение одного корня', async f => {
+        const objectFile = await metadataWriter(f.write, 'designer')('CommonModule', 'Test', 3);
+        const { projectKey, sourceKey, sourceRoot, format } = f.form;
+        const target: TargetDescriptor = {
+            projectKey, sourceKey, sourceRoot, format, sourceKind: 'metadata', objectType: 'CommonModule', name: 'Test',
+            uri: fileUri(objectFile), targetKey: targetKeyOf({ key: sourceKey }, 'metadata', objectFile),
+            metadata: { ...f.form.metadata!, objectFile, targetVersion: await diskVersion(objectFile) },
+        };
+        const metadata = new TargetSources(f.project, target, f.metadata, () => 0, createConfigurationCache());
+        const started = deferred<void>(), joined = deferred<void>();
+        let physical = 0, requests = 0;
+        f.reads.configuration = { compatibilityMode: 'DontUse' };
+        f.reads.beforeConfiguration = async () => {
+            physical++;
+            started.resolve();
+            await f.release.promise;
+        };
+        const cached = f.data.cached.bind(f.data);
+        f.data.cached = (...args) => {
+            const result = cached(...args);
+            if (args[0].includes('cf-configuration-properties-get') && ++requests === 2) { joined.resolve(); }
+            return result;
+        };
+        const root = f.track(metadata.request({ kind: 'readConfiguration' }, token, token));
+        await within(started.promise);
+        const context = f.request('alpha', ['Title'], true);
+        await within(joined.promise);
+        f.release.resolve();
+        assert.deepEqual(await root, { usePurposes: [], scriptVariant: undefined, compatibilityMode: 'DontUse' });
+        assert.deepEqual(await context, reply([title], 'DontUse'));
+        assert.equal(physical, 1);
     });
 
     scenario('динамический контекст CF без режима', async ({ reads, request }) => {
@@ -236,7 +532,7 @@ suite('#134: контекст формы BSL в DataSession', () => {
     scenario('вложенная форма EDT CFE не наследует принадлежность владельца и режим CF', async ({ reads, request }) => {
         reads.configuration = { compatibilityMode: 'DontUse' };
         assert.deepEqual(await request('alpha', ['Title'], true), reply([title], undefined, false));
-    }, true);
+    }, 'edt');
 
     scenario('отмена первого читателя сохраняет входы для повтора и выборку второго', async f => {
         const { started, release } = holdJava(f.reads);
@@ -279,42 +575,36 @@ suite('#134: контекст формы BSL в DataSession', () => {
         ['при смене формы исчез корень', 'removed', 'sourceReadFailed'],
         ['схема B корректна', 'valid', 'staleSource'],
         ['ошибка схемы B при смене формы', 'invalid', 'sourceReadFailed'],
-        ['конфликт подтверждения дескриптора до модели', 'conflict', 'staleSource'],
     ] as const) {
         scenario('адресная подготовка — ' + name, async f => {
             const { descriptor, content, root } = f.files;
-            const conflict = change === 'conflict';
-            f.snapshot(...(conflict ? [descriptor] : [content, root]));
+            f.snapshot(content, root);
+            f.hold(descriptor);
+            f.barriers.set(uriOf(root), () => f.release.promise);
             const pending = f.request();
             const settled = Promise.allSettled([pending]);
             try {
                 const expected = await within(f.started.promise);
-                if (conflict) {
-                    assert.equal(expected, await diskVersion(descriptor));
-                    f.generations.set(uriOf(descriptor), 100);
+                assert.equal(expected, undefined);
+                if (change === 'missing' || change === 'missingConflict') {
+                    await fs.unlink(content);
+                    await fs.unlink(root);
+                    if (change === 'missingConflict') { f.generations.set(uriOf(root), 100); }
+                } else if (change === 'root' || change === 'content') {
+                    await fs.unlink(f.files[change]);
+                    await fs.mkdir(f.files[change]);
                 } else {
-                    assert.equal(expected, undefined);
-                    if (change === 'missing' || change === 'missingConflict') {
-                        await fs.unlink(content);
-                        await fs.unlink(root);
-                        if (change === 'missingConflict') { f.generations.set(uriOf(root), 100); }
-                    } else if (change === 'root' || change === 'content') {
-                        await fs.unlink(f.files[change]);
-                        await fs.mkdir(f.files[change]);
-                    } else {
-                        if (change !== 'valid') { await fs.appendFile(content, '\n'); }
-                        if (change === 'removed') { await fs.unlink(root); }
-                        else if (change === 'invalid') {
-                            await fs.writeFile(root, '<MetaDataObject version="bad"/>');
-                            // A conflict confirming A must not mask the new schema's error.
-                            f.generations.set(uriOf(root), 100);
-                        } else { await fs.appendFile(root, '\n'); }
-                    }
+                    if (change !== 'valid') { await fs.appendFile(content, '\n'); }
+                    if (change === 'removed') { await fs.unlink(root); }
+                    else if (change === 'invalid') {
+                        await fs.writeFile(root, '<MetaDataObject version="bad"/>');
+                        // A conflict confirming A must not mask the new schema's error.
+                        f.generations.set(uriOf(root), 100);
+                    } else { await fs.appendFile(root, '\n'); }
                 }
                 f.release.resolve();
                 if (code) {
                     await assert.rejects(pending, { code, ...(change === 'invalid' && { message: /version.*bad/ }) });
-                    if (conflict) { assert.equal(f.reads.invocations, 0); }
                 } else {
                     assert.deepEqual(await pending, { parts: [] });
                     if (change === 'missingConflict') {

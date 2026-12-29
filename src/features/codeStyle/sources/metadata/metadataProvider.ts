@@ -59,6 +59,9 @@ function requirePathSource(candidate: Candidate): SourceRef {
 	if (!source) { throw new Error('Путь metadata вне поддерживаемого источника.'); }
 	return source;
 }
+function configurationType(source: SourceRef) {
+	return source.kind === 'extension' ? 'ConfigurationExtension' : 'Configuration';
+}
 function schemaFlag(raw: string | undefined): string | undefined {
 	if (!raw) { return undefined; }
 	if (/^V\d+(?:_\d+)+$/.test(raw)) { return raw; }
@@ -312,7 +315,7 @@ export class MetadataSourceProvider implements SourceProvider {
 						projectKey: project.key, sourceKey: rootSource.key,
 						targetKey: targetKeyOfPathKey(rootSource, this.kind, configuration.key),
 						sourceKind: this.kind, uri: fileUri(configFile), sourceRoot: rootSource.root,
-						format: rootSource.format, objectType: rootSource.kind === 'extension' ? 'ConfigurationExtension' : 'Configuration',
+						format: rootSource.format, objectType: configurationType(rootSource),
 						name: treeSource.label, isSourceRoot: true,
 						metadata: { configurationFile: configFile, objectFile: configFile,
 							schemaVersion,
@@ -370,7 +373,7 @@ export class MetadataSourceProvider implements SourceProvider {
 			await push({
 				projectKey: project.key, sourceKey: root.key, targetKey: targetKeyOfPathKey(root, this.kind, candidate.key), sourceKind: this.kind,
 				uri: fileUri(root.entry), sourceRoot: root.root, format: root.format,
-				objectType: root.kind === 'extension' ? 'ConfigurationExtension' : 'Configuration',
+				objectType: configurationType(root),
 				isSourceRoot: true, name: path.basename(root.root),
 				metadata: { configurationFile: root.entry, objectFile: root.entry },
 			}, candidate);
@@ -527,7 +530,8 @@ export class MetadataSourceProvider implements SourceProvider {
 		}
 		const root: TargetDescriptor = {
 			...target, uri: fileUri(source.entry), targetKey: targetKeyOf(source, this.kind, source.entry),
-			isSourceRoot: true, metadata: { ...metadata, objectFile: source.entry, targetVersion: metadata.configurationVersion },
+			isSourceRoot: true, objectType: configurationType(source),
+			metadata: { ...metadata, objectFile: source.entry, targetVersion: metadata.configurationVersion },
 		};
 		const { dto } = await this.read(project, root, token, paths);
 		const purposes = dto?.usePurposes, variant = dto?.scriptVariant;

@@ -13,6 +13,7 @@ import type { SourceInventory, SourceProvider, SourceSelection } from '../../con
 import { groupOf } from '../freshness/inputGroups';
 import { diskVersion, sourceInputs, stale } from '../freshness/inputs';
 import { fileUri, filePath, sameFile, type ResolvedSourcePath } from '../project/sourcePaths';
+import { readBslFormModel } from './bslFormModel';
 import { FormsReader } from './formReads';
 import { contentName, formAt, formDirectory, formEnabledRoot } from './formPaths';
 
@@ -79,19 +80,21 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 		if (!form.form || form.metadata?.schemaSupported === false) { return; }
 		if (form.metadata?.targetVersion !== versions[0] || form.metadata?.configurationVersion !== versions[3] ||
 			!sameFile(file, filePath(form.form.moduleUri, true) ?? '')) { stale(); }
-		const group = groupOf(fileVersion);
-		await group?.inputs?.checked(group.uris);
+		const hasCfeDescriptor = this.hasCfeDescriptor(source, location);
+		const snapshot = await readBslFormModel(groupOf(fileVersion), files, hasCfeDescriptor, token,
+			() => inputs.accept(form, ref),
+			(active, confirmed) => this.readFormModelSnapshot(project, form, active, { confirmed }).catch(error => {
+				if (!(error instanceof SourceDataError) || error.code !== 'unsupportedSource') { throw error; }
+				return undefined;
+			}));
 		checkCancellation(token);
-		inputs.accept(form, ref);
+		if (!snapshot) { return; }
+		snapshot.current();
 		const verify = async () => {
 			const current = await Promise.all(uris.map(uri => persistedVersion(uri)));
 			if (current.some((v,i) => v !== versions[i])) { stale(); }
+			if (hasCfeDescriptor && snapshot.origin !== versions[1]) { stale(); }
 		};
-		const model = await this.readFormModel(project,form,token).catch(error => {
-			if (!(error instanceof SourceDataError) || error.code !== 'unsupportedSource') { throw error; }
-			return undefined;
-		});
-		if (!model) { return; }
 		let compatibility: Promise<string|undefined> | undefined;
 		return async (selection: FormSelection, dynamic: boolean): Promise<FormPartsReply> => {
 			const [part] = selection.select;
@@ -100,9 +103,10 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 			checkCancellation(token);
 			const mode = dynamic ?
 				await (compatibility ??= this.readConfiguration(project,form,token).then(c => c.compatibilityMode)) : undefined;
+			checkCancellation(token);
 			await verify();
 			checkCancellation(token);
-			const result = selectFormParts(model, selection, () => checkCancellation(token));
+			const result = selectFormParts(snapshot.model, selection, () => checkCancellation(token));
 			return mode === undefined ? result : {parts: result.parts.map(p => p.section==='callArguments' && p.projection ?
 				{...p,projection:{...p.projection,compatibilityMode:mode}} : p)};
 		};
