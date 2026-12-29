@@ -1293,6 +1293,7 @@ suite('Code Style: метаданные', () => {
 		const extension = path.join(e.root, 'extensions', 'Экспорт');
 		await fs.mkdir(extension, { recursive: true });
 		await fs.writeFile(path.join(extension, 'Configuration.xml'), '<Extension/>');
+		await fs.writeFile(path.join(extension, 'Extra.xml'), '<Extra/>');
 		await e.write('../OtherEDT/src/Configuration/Configuration.mdo', '<Configuration/>');
 		const project = { ...e.project, layout: { ...e.project.layout,
 			extensions: [{ dir: extension, name: 'Экспорт', format: 'designer' as const, isExtension: true }] } };
@@ -1316,11 +1317,18 @@ suite('Code Style: метаданные', () => {
 		const scoped = (nextProject = project, nextScope = scope) => inventory.readMetadataTreeInventory(context, nextProject, nextScope, token);
 		const first = await scoped();
 		assert.deepStrictEqual(first.tree, scopedTree);
-		assert.deepStrictEqual([...first.versions.keys()], [identity.keyOfPath(source.entry)]);
+		const versions = new Map<string, string>();
+		const lines: string[] = [];
+		for (const name of ['Extra.xml', 'Configuration.xml']) {
+			const descriptor = path.join(extension, name);
+			const version = fileStatVersion(await fs.stat(descriptor, { bigint: true }));
+			versions.set(identity.keyOfPath(descriptor), version);
+			lines.push('extensions/Экспорт/' + name + '|' + version);
+		}
+		assert.deepStrictEqual(first.versions, versions);
 		const route = JSON.stringify([project.key, identity.keyOfPath(project.root), identity.keyOfPath(extension), undefined, [source.key]]);
-		const version = fileStatVersion(await fs.stat(source.entry, { bigint: true }));
 		const expected = createHash('sha256').update(['v4', route, 'test', 'поддержка:false', JSON.stringify(calls[2]),
-			'extensions/Экспорт/Configuration.xml|' + version].join('\n')).digest('hex');
+			...lines.sort()].join('\n')).digest('hex');
 		const file = path.join(context.storageUri!.fsPath, 'code-style', 'metadata-inventory', identity.stableHash(route) + '.json');
 		const saved = JSON.parse(await fs.readFile(file, 'utf8'));
 		assert.strictEqual(saved.version, 4);
@@ -1378,11 +1386,19 @@ suite('Code Style: метаданные', () => {
 		const project = { ...e.project, excludedRoots: [excludedRoot], layout: { ...e.project.layout,
 			extensions: [{ dir: nested, name: 'Nested', format: 'designer' as const, isExtension: true }] } };
 		const fileNames = ['Nested/Configuration.xml', 'Nested/Forms/Allowed.FORM', 'Forms/Allowed.XML', 'Forms/Ignore.txt', 'Forms/Blocked.txt',
-			'Forms/Named/Hidden.xml', 'Forms/Blocked.Xml', 'Forms/.hidden/Hidden.xml', 'Subproject/Hidden.xml'];
+			'Forms/Named/Hidden.xml', 'Forms/Blocked.Xml', 'Forms/.hidden/Hidden.xml', 'Subproject/Hidden.xml',
+			'After/Blocked.txt', 'After/Deep/Extra.xml'];
 		for (const name of fileNames) { await e.write(name, '<fixture/>'); }
-		const included = ['Configuration.xml', 'CommonModules/Test.xml', 'Nested/Configuration.xml', 'Nested/Forms/Allowed.FORM', 'Forms/Allowed.XML'];
-		const excluded = ['Nested', 'Forms/Named', 'Forms/Blocked.Xml', 'Forms/Blocked.txt', 'Forms/.hidden', 'Subproject'];
-		const names = ['Named', 'configuration/Forms/Blocked.Xml', 'configuration/Forms/Blocked.txt'];
+		const included = ['Configuration.xml', 'CommonModules/Test.xml', 'Nested/Configuration.xml', 'Nested/Forms/Allowed.FORM',
+			'Forms/Allowed.XML', 'After/Deep/Extra.xml'];
+		const excluded = ['Nested', 'Forms/Named', 'Forms/Blocked.Xml', 'Forms/Blocked.txt', 'Forms/.hidden', 'Subproject', 'After/Blocked.txt'];
+		const names = ['Named', 'configuration/Forms/Blocked.Xml', 'configuration/Forms/Blocked.txt', 'configuration/After/Blocked.txt'];
+		const order = ['CommonModules', 'Configuration.xml', 'After', 'Forms', 'Nested', 'Subproject'];
+		const readdir = mock.method(fs, 'readdir', new Proxy(fs.readdir, { apply(method, receiver, args: [string, { withFileTypes?: boolean }?]) {
+			if (args[0] !== e.dir || !args[1]?.withFileTypes) { return Reflect.apply(method, receiver, args); }
+			return method(e.dir, { withFileTypes: true }).then(entries =>
+				entries.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name)));
+		} }));
 		const directories = mock.method(sourcePlatform, 'directories', () => new Set(names.map(name => process.platform === 'win32' ? name.toLowerCase() : name)));
 		try {
 			const { paths } = inputs.sourceInputs(project);
@@ -1425,7 +1441,7 @@ suite('Code Style: метаданные', () => {
 			const missing = path.join(nested, 'Forms', 'Missing.XML');
 			assert.strictEqual(reference.includes(nested, missing), true);
 			assert.strictEqual(reference.includes(e.dir, missing), false);
-		} finally { directories.mock.restore(); }
+		} finally { directories.mock.restore(); readdir.mock.restore(); }
 	});
 	test('0030: ошибки дерева, unsupported и поздняя отмена не становятся пустым успехом', async () => {
 		await e.write('Test.xml', '<external/>');

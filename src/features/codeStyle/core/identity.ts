@@ -1,3 +1,4 @@
+import * as path from 'node:path';
 import { compareText } from './stableIdentity';
 export { compareText, stableHash, stableHashParts, stableIssueId } from './stableIdentity';
 import { sourcePlatform } from './sourcePlatform';
@@ -6,6 +7,7 @@ import type { ScanPair } from './types';
 import type { ProjectRef, SourceRef, TargetDescriptor } from '../contracts/targets';
 
 export const keyOfPath = (file: string): string => directoryKey(file);
+export const pathKeyPrefix = (key: string): string => key.endsWith(path.sep) ? key : key + path.sep;
 /** Normalize file URI spelling and Windows path case for indexing and dependency tracking. */
 export function canonicalFileUri(uri: string): string {
 	const parsed = sourcePlatform.filePath(uri, true);

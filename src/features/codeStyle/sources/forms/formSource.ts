@@ -5,8 +5,9 @@ import { checkCancellation, SourceDataError } from '../../core/sourceError';
 import { persistedVersion } from '../../core/sourceVersion';
 import { bslSource } from '../project/sourceOwnership';
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import type { CancellationToken } from 'vscode';
-import { stableHashParts, targetCompare, targetKeyOfPathKey } from '../../core/identity';
+import { pathKeyPrefix, stableHashParts, targetCompare, targetKeyOfPathKey } from '../../core/identity';
 import type { CodeStyleError, ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
 import type { SourceInventory, SourceProvider, SourceSelection } from '../../contracts/sourceProvider';
 import { groupOf } from '../freshness/inputGroups';
@@ -14,7 +15,7 @@ import { diskVersion, sourceInputs, stale } from '../freshness/inputs';
 import { fileUri, filePath, sameFile, type ResolvedSourcePath } from '../project/sourcePaths';
 import { readBslFormModel } from './bslFormModel';
 import { FormsReader } from './formReads';
-import { contentName, formAt, formDirectory, formEnabledRoot } from './formPaths';
+import { contentName, formAt, formDirectory, formEnabledRoot, type FormDirectoryLevel } from './formPaths';
 
 function formKey(source: SourceRef, ref: ResolvedSourcePath) {
 	return targetKeyOfPathKey(source, 'form', ref.key);
@@ -139,7 +140,7 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 			const { file, source } = ref;
 			if (!source || filter && !filter.has(source.key) || ref.excluded || token.isCancellationRequested) { return; }
 			if (!formEnabledRoot(source)) { unsupported(source); return; }
-			const location = formAt(source, file);
+			const location = formAt(source, ref);
 			if (location?.role !== 'content') { return; }
 			const targetKey = formKey(source, ref);
 			if (requested && requested !== targetKey || seen.has(targetKey)) { return; }
@@ -166,21 +167,21 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 				if (pos >= 0) { await add(paths.resolve(selection.resolved?.get(key)?.file ?? key.slice(pos + marker.length)), key); }
 			}
 		} else {
-			const walkChildren = paths.walkChildren();
-			async function walk(source: SourceRef, directory: string, parts: readonly string[]): Promise<void> {
+			const children = paths.walkChildren();
+			async function walk(source: SourceRef, directory: string, key: string, level: FormDirectoryLevel): Promise<void> {
 				if (token.isCancellationRequested) { return; }
 				try {
 					const entries = await fs.readdir(directory, { withFileTypes: true });
-					const children = walkChildren(directory, source);
+					let prefix: string | undefined;
 					for (const entry of entries) {
 						if (token.isCancellationRequested) { return; }
 						if (entry.isDirectory()) {
-							const next = [...parts, entry.name];
-							if (!formDirectory(next, source.format === 'edt')) { continue; }
-							const child = children.directory(entry.name);
-							if (child) { await walk(source, child, next); }
-						} else if (entry.isFile() && contentName(entry.name)) {
-							const ref = children.file(entry.name);
+							const next = formDirectory(level, entry.name, source.format === 'edt');
+							if (!next) { continue; }
+							const childKey = children.childKey(prefix ??= pathKeyPrefix(key), entry.name);
+							if (childKey !== undefined) { await walk(source, path.join(directory, entry.name), childKey, next); }
+						} else if (level === 'content' && entry.isFile() && contentName(entry.name)) {
+							const ref = children.file(directory, prefix ??= pathKeyPrefix(key), entry.name, source);
 							if (ref) { await add(ref); }
 						}
 					}
@@ -193,7 +194,7 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 				if (!formEnabledRoot(source)) { unsupported(source); continue; }
 				try { await configurationVersion(source); }
 				catch (error) { fail(source, source.entry, error); continue; }
-				await walk(source, source.root, []);
+				await walk(source, source.root, root.key, 'root');
 			}
 		}
 		targets.sort(targetCompare);

@@ -56,14 +56,14 @@ suite('Code Style: BSL-источники', () => {
 		assert.strictEqual(first.localeCompare(last), 0);
 		const children = Array.from({ length: 14 }, (_, i) => '02.bsl/' + String(i).padStart(2, '0') + '.bsl');
 		const names = ['01.BSL', ...children, first];
-		for (const name of [...names, last, '02.bsl/skip.bsl']) { await e.write(name); }
-		const order = ['02.bsl', first, 'Configuration.xml', last, '01.BSL'];
+		for (const name of [...names, last, '02.bsl/skip.bsl', '02.bsl/' + first]) { await e.write(name); }
+		const order = ['02.bsl', 'A.txt', 'B.xml', first, 'Configuration.xml', 'C.txt', last, '01.BSL'];
 		const entries = order.map(name => ({ name, isDirectory: () => name === '02.bsl', isFile: () => name !== '02.bsl' }));
 		const reads = mock.method(fs, 'readdir', new Proxy(fs.readdir, { apply(method, receiver, args: [string, unknown]) {
 			return keyOfPath(args[0]) === project.key ? Promise.resolve(entries) : Reflect.apply(method, receiver, args);
 		} }));
 		const directories = mock.method(sourcePlatform, 'directories', () => new Set([
-			process.platform === 'win32' ? '/01.bsl' : '/01.BSL', '02.bsl/skip.bsl',
+			process.platform === 'win32' ? '/01.bsl' : '/01.BSL', 'skip.bsl', '02.bsl/' + first, '02.bsl/../' + first,
 		]));
 		try {
 			const { batches, inventory } = await collect(provider.enumerateBatches(project, {}, token));

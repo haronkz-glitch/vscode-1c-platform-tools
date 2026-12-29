@@ -1,7 +1,8 @@
 import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { diskVersion, sourceInputs } from '../freshness/inputs';
 import * as vscode from 'vscode';
-import { stableHash, stableHashParts, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../../core/identity';
+import { pathKeyPrefix, stableHash, stableHashParts, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../../core/identity';
 import { bslSourceVersion, readSnapshotText, SourceDataError } from '../../core/sourceVersion';
 import { BslMetadata } from './bslMetadata';
 import type { CodeStyleError, ProjectRef, TargetDescriptor, TargetSnapshot } from '../../contracts/targets';
@@ -103,33 +104,38 @@ export class BslSourceProvider extends BslMetadata implements SourceProvider {
 				complete = false;
 			}
 		} else {
-			const walkChildren = paths.walkChildren();
+			const children = paths.walkChildren();
 			let batch: TargetDescriptor[] = [];
 			for (const source of roots) {
 				if (token.isCancellationRequested) { complete = false; break; }
 				const root = paths.resolve(source.root);
 				if (root.excluded || root.source?.key !== source.key) { continue; }
-				async function* walk(directory: string): AsyncGenerator<readonly TargetDescriptor[], void, void> {
+				async function* walk(directory: string, key: string): AsyncGenerator<readonly TargetDescriptor[], void, void> {
 					if (token.isCancellationRequested) { complete = false; return; }
 					let entries: import('node:fs').Dirent[];
 					try { entries = await fs.readdir(directory, { withFileTypes: true }); }
 					catch (problem) { error(source.key, 'bslEnumerate', directory, problem); return; }
 					if (token.isCancellationRequested) { complete = false; return; }
 					let count = 0;
-					for (const entry of entries) {
-						if (entry.isDirectory() || entry.isFile() && isBslFile(entry.name)) { entries[count++] = entry; }
+					for (let i = 0; i < entries.length; i++) {
+						const entry = entries[i];
+						if (entry.isDirectory() || entry.isFile() && isBslFile(entry.name)) {
+							if (count !== i) { entries[count] = entry; }
+							count++;
+						}
 					}
-					entries.length = count;
-					entries.sort((a, b) => a.name.localeCompare(b.name));
-					const children = walkChildren(directory, source);
+					if (!count) { return; }
+					if (count < entries.length) { entries.length = count; }
+					if (count > 1) { entries.sort((a, b) => a.name.localeCompare(b.name)); }
+					const prefix = pathKeyPrefix(key);
 					for (const entry of entries) {
 						if (token.isCancellationRequested) { complete = false; return; }
 						if (entry.isDirectory()) {
-							const child = children.directory(entry.name);
-							if (child) { yield* walk(child); }
+							const childKey = children.childKey(prefix, entry.name);
+							if (childKey !== undefined) { yield* walk(path.join(directory, entry.name), childKey); }
 							continue;
 						}
-						const candidate = children.file(entry.name);
+						const candidate = children.file(directory, prefix, entry.name, source);
 						if (!candidate) { continue; }
 						const target = await add(candidate, false, source);
 						if (!emitBatches || !target) { continue; }
@@ -140,7 +146,7 @@ export class BslSourceProvider extends BslMetadata implements SourceProvider {
 						}
 					}
 				}
-				yield* walk(source.root);
+				yield* walk(source.root, root.key);
 			}
 			if (token.isCancellationRequested) { complete = false; }
 			else if (batch.length) { yield batch; }

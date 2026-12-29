@@ -32,10 +32,7 @@ export interface MetadataTreeScope {
 	readonly dirs: { cf?: string; cfeDirs: string[]; epfDirs: string[]; erfDirs: string[] };
 	readonly excluded: ReadonlySet<string>;
 	includes(root: string, file: string): boolean;
-	walkChildren(root: string, directory: string): {
-		readonly relativePrefix: string;
-		childKey(name: string): string | undefined;
-	};
+	walkChildren(root: string): (prefix: string, name: string) => string | undefined;
 	validate(): void;
 }
 
@@ -99,8 +96,7 @@ export async function treeScope(project: ProjectRef, route: TreeRoute, paths: Pr
 			}
 			return true;
 		},
-		walkChildren: (root, directory) =>
-			(walkChildren ??= paths.walkOwnedChildKeys(excluded))(directory, owned.get(root)!),
+		walkChildren: root => (walkChildren ??= paths.walkOwnedChildKeys(excluded))(owned.get(root)!),
 		validate: () => {
 			if (failures.size) { throw new TreeValidationError(failures); }
 		},

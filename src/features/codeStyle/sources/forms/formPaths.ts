@@ -1,28 +1,37 @@
 import * as path from 'node:path';
 import { METADATA_TYPES, typeDirectory, objectFile, formContentFileOf, formModuleNextTo, formDescriptorFileOf } from '../../../../shared/objectPaths';
 import type { SourceRef } from '../../contracts/targets';
+import { keyOfPath } from '../../core/identity';
 import { metadataTypeByDirectory } from '../project/metadataObjectTypes';
-import { sameFile } from '../project/sourcePaths';
+import type { ResolvedSourcePath } from '../project/sourcePaths';
 
 const byDirectory = new Map(METADATA_TYPES.map(type => [typeDirectory(type)!.toLowerCase(), type]));
 export const formEnabledRoot = (source: SourceRef) => source.kind === 'configuration' || source.kind === 'extension';
 
+export type FormDirectoryLevel = 'root' | 'owners' | 'sections' | 'forms' | 'ext' | 'content';
+
 /** Walk only the structural directory levels that can contain real forms; never visit BaseForm snapshots. */
-export function formDirectory(parts: readonly string[], edt: boolean): boolean {
-	const [directory, , section, , ext] = parts;
-	if (!directory || !byDirectory.has(directory.toLowerCase())) { return false; }
-	const common = directory.toLowerCase() === 'commonforms';
-	if (common) { return parts.length <= 2 || !edt && parts.length === 3 && section.toLowerCase() === 'ext'; }
-	if (parts.length <= 2) { return true; }
-	if (section.toLowerCase() !== 'forms') { return false; }
-	return parts.length <= 4 || !edt && parts.length === 5 && ext.toLowerCase() === 'ext';
+export function formDirectory(level: FormDirectoryLevel, name: string, edt: boolean): FormDirectoryLevel | undefined {
+	switch (level) {
+		case 'root': {
+			const type = byDirectory.get(name.toLowerCase());
+			if (!type) { return; }
+			return type === 'ОбщаяФорма' ? 'forms' : 'owners';
+		}
+		case 'owners': return 'sections';
+		case 'sections': return name.toLowerCase() === 'forms' ? 'forms' : undefined;
+		case 'forms': return edt ? 'content' : 'ext';
+		case 'ext': return name.toLowerCase() === 'ext' ? 'content' : undefined;
+		case 'content': return;
+	}
 }
 
 export function contentName(file: string): boolean { return /^(?:Form\.xml|Form\.form)$/i.test(path.basename(file)); }
 
 /** Resolve by source, exact layout and canonical paths, not by the leaf name alone. */
-export function formAt(source: SourceRef, file: string) {
+export function formAt(source: SourceRef, ref: string | ResolvedSourcePath) {
 	if (!formEnabledRoot(source)) { return; }
+	const file = typeof ref === 'string' ? ref : ref.file;
 	const parts = path.relative(source.root, file).split(path.sep);
 	const [directory, owner, , child] = parts;
 	const type = byDirectory.get(directory.toLowerCase());
@@ -33,7 +42,8 @@ export function formAt(source: SourceRef, file: string) {
 	const ownerFile = path.join(source.root, objectFile(source.format, type, owner)!);
 	const content = formContentFileOf(ownerFile, common ? undefined : name);
 	const module = formModuleNextTo(content);
-	const role = sameFile(file, content) ? 'content' : sameFile(file, module) ? 'module' : undefined;
+	const key = typeof ref === 'string' ? keyOfPath(file) : ref.key;
+	const role = key === keyOfPath(content) ? 'content' : key === keyOfPath(module) ? 'module' : undefined;
 	if (!role) { return; }
 	const ownerKind = common ? undefined : metadataTypeByDirectory(typeDirectory(type)!);
 	const descriptor = common ? ownerFile : formDescriptorFileOf(ownerFile, name) ?? ownerFile;

@@ -7,7 +7,7 @@ import { fileStatVersion } from '../../../../shared/fileVersion';
 import type { MdSparrowRuntime } from '../../../metadata/mdSparrowBootstrap';
 import type { ProjectMetadataTreeDto } from '../../../metadata/metadataTreeService';
 import type { ProjectRef } from '../../contracts/targets';
-import { keyOfPath, stableHash } from '../../core/identity';
+import { keyOfPath, pathKeyPrefix, stableHash } from '../../core/identity';
 import type { MetadataTreeScope } from './metadataTreeScope';
 
 const extensions = new Set(['.xml', '.mdo', '.form', '.dcs', '.distr', '.bin', '.rights', '.cmi']);
@@ -91,27 +91,52 @@ export async function readTreeDisk(environment: {
 		const lines: string[] = [];
 		await Promise.all(scope.roots.map(async dir => {
 			const pending = [dir];
-			function* fileVersions(directory: string, entries: readonly Dirent[]) {
-				const { childKey, relativePrefix } = scope.walkChildren(dir, directory);
-				for (const entry of entries) {
-					const key = childKey(entry.name);
+			const childKey = scope.walkChildren(dir);
+			function descriptorKey(directory: string, prefix: string, entry: Dirent) {
+				const key = childKey(prefix, entry.name);
+				if (key === undefined) { return; }
+				if (entry.isDirectory()) { pending.push(path.join(directory, entry.name)); return; }
+				if (entry.isFile() && extensions.has(path.extname(entry.name).toLowerCase())) { return key; }
+			}
+			function fileVersion(directory: string, name: string, key: string, relativePrefix: string) {
+				return fs.stat(path.join(directory, name), { bigint: true }).then(stat => {
+					const version = fileStatVersion(stat);
+					versions?.set(key, version);
+					lines.push(relativePrefix + name + '|' + version);
+				});
+			}
+			function* fileVersions(first: Promise<void>, directory: string, entries: readonly Dirent[], start: number,
+				prefix: string, relativePrefix: string) {
+				// Let Promise.all observe the first request before processing any more entries.
+				yield first;
+				for (let i = start; i < entries.length; i++) {
+					const entry = entries[i];
+					const key = descriptorKey(directory, prefix, entry);
+					if (key !== undefined) { yield fileVersion(directory, entry.name, key, relativePrefix); }
+				}
+			}
+			async function readDirectory(directory: string) {
+				const entries = await fs.readdir(directory, { withFileTypes: true });
+				if (!entries.length) { return; }
+				const prefix = pathKeyPrefix(keyOfPath(directory));
+				for (let i = 0; i < entries.length; i++) {
+					const entry = entries[i];
+					const key = descriptorKey(directory, prefix, entry);
 					if (key === undefined) { continue; }
-					if (entry.isDirectory()) { pending.push(path.join(directory, entry.name)); continue; }
-					if (!entry.isFile() || !extensions.has(path.extname(entry.name).toLowerCase())) { continue; }
-					const file = path.join(directory, entry.name);
-					yield fs.stat(file, { bigint: true }).then(stat => {
-						const version = fileStatVersion(stat);
-						versions?.set(key, version);
-						lines.push(relativePrefix + entry.name + '|' + version);
-					});
+					const relative = path.relative(project.root, directory).replaceAll(path.sep, '/');
+					const relativePrefix = relative ? relative + '/' : '';
+					const first = fileVersion(directory, entry.name, key, relativePrefix);
+					if (i + 1 === entries.length) {
+						await Promise.all([first]);
+					} else {
+						await Promise.all(fileVersions(first, directory, entries, i + 1, prefix, relativePrefix));
+					}
+					return;
 				}
 			}
 			while (pending.length) {
 				check();
-				await Promise.all(pending.splice(0, 32).map(async directory => {
-					const entries = await fs.readdir(directory, { withFileTypes: true });
-					await Promise.all(fileVersions(directory, entries));
-				}));
+				await Promise.all(pending.splice(0, 32).map(readDirectory));
 			}
 		}));
 		check();

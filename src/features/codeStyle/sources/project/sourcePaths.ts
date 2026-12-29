@@ -4,7 +4,7 @@ import {
 	externalDirectory, externalEntry, sourceEntry,
 	type ExternalRoot, type SourceRoot,
 } from '../../../../shared/projectLayout';
-import { keyOfPath, sourceKeyOfPathKey } from '../../core/identity';
+import { keyOfPath, pathKeyPrefix, sourceKeyOfPathKey } from '../../core/identity';
 import type { ProjectRef, SourceRef } from '../../contracts/targets';
 
 import { sourcePlatform } from '../../core/sourcePlatform';
@@ -122,68 +122,56 @@ export class PreparedProjectSources {
 	}
 
 	private walkScope() {
-		return {
-			boundaries: new Set([...this.excludedKeys, ...this.logicalRoots.map(root => root.rootKey)]),
-			names: this.directories ??= excludedDirectories(this.project),
-		};
-	}
-
-	private relativePrefix(directory: string): string {
-		const relative = path.relative(this.project.root, directory).split(path.sep).join('/');
-		return relative ? relative + '/' : '';
+		const boundaries = new Set([...this.excludedKeys, ...this.logicalRoots.map(root => root.rootKey)]);
+		const names = this.directories ??= excludedDirectories(this.project);
+		let prefix: string | undefined;
+		let exact: Set<string> | undefined;
+		for (const name of names) {
+			if (!name.includes('/')) { continue; }
+			prefix ??= pathKeyPrefix(keyOfPath(this.project.root));
+			// Relative exclusions are literal. Resolving them would collapse repeated separators and "..".
+			(exact ??= new Set<string>()).add(prefix + name.replaceAll('/', path.sep));
+		}
+		return { boundaries, names, exact };
 	}
 
 	/** Only for immediate entries of an admitted directory with its confirmed owner. */
 	walkChildren() {
-		const { boundaries, names } = this.walkScope();
-		return (directory: string, owner: SourceRef) => {
-			let prefix: string | undefined;
-			const allows = (fileKey: string, name: string) => {
-				if (name.startsWith('.') || boundaries.has(fileKey)) { return false; }
-				const nameKey = segmentKey(name);
-				if (names.has(nameKey)) { return false; }
-				prefix ??= segmentKey(this.relativePrefix(directory));
-				return !names.has(prefix + nameKey);
-			};
-			return {
-				directory: (name: string) => {
-					const child = path.join(directory, name);
-					return allows(keyOfPath(child), name) ? child : undefined;
-				},
-				file: (name: string) => {
-					const ref = this.resolve(path.join(directory, name), owner);
-					if (!allows(ref.key, name)) { return undefined; }
-					ref[admitChild]();
-					return ref;
-				},
-			};
+		const { boundaries, names, exact } = this.walkScope();
+		const childKey = (prefix: string, name: string) => {
+			if (name.startsWith('.')) { return; }
+			const segment = segmentKey(name);
+			if (names.has(segment)) { return; }
+			const key = prefix + segment;
+			return exact?.has(key) || boundaries.has(key) ? undefined : key;
+		};
+		return {
+			childKey,
+			file: (directory: string, prefix: string, name: string, owner: SourceRef) => {
+				const key = childKey(prefix, name);
+				if (key === undefined) { return; }
+				return ResolvedSourcePath[admitChild](path.join(directory, name), key, this, owner);
+			},
 		};
 	}
 
-	/** A child of an admitted directory only needs its name, relative path and any boundary at that entry checked. */
+	/** Metadata also records rejected keys and checks the actual owner at a boundary. */
 	walkOwnedChildKeys(excluded: Set<string>) {
-		const { boundaries, names } = this.walkScope();
-		return (directory: string, owner: string) => {
-			const key = keyOfPath(directory);
-			const keyPrefix = key.endsWith(path.sep) ? key : key + path.sep;
-			const relativePrefix = this.relativePrefix(directory);
-			const prefix = segmentKey(relativePrefix);
-			const childKey = (name: string): string | undefined => {
-				const nameKey = segmentKey(name);
-				const fileKey = keyPrefix + nameKey;
-				if (nameKey.startsWith('.') || names.has(nameKey) || names.has(prefix + nameKey) ||
-					boundaries.has(fileKey) && this.sourceForPathKey(fileKey)?.key !== owner) {
-					excluded.add(fileKey);
-					return undefined;
-				}
-				return fileKey;
-			};
-			return { relativePrefix, childKey };
+		const { boundaries, names, exact } = this.walkScope();
+		return (owner: string) => (prefix: string, name: string): string | undefined => {
+			const segment = segmentKey(name);
+			const key = prefix + segment;
+			if (segment.startsWith('.') || names.has(segment) || exact?.has(key) ||
+				boundaries.has(key) && this.sourceForPathKey(key)?.key !== owner) {
+				excluded.add(key);
+				return undefined;
+			}
+			return key;
 		};
 	}
 
-	resolve(file: string, owner?: SourceRef): ResolvedSourcePath {
-		return new ResolvedSourcePath(file, this, owner);
+	resolve(file: string): ResolvedSourcePath {
+		return ResolvedSourcePath.resolve(file, this);
 	}
 }
 
@@ -194,13 +182,16 @@ export function prepareProjectSources(project: ProjectRef): PreparedProjectSourc
 export class ResolvedSourcePath {
 	private canonical?: string;
 	get uri(): string { return this.canonical ??= fileUri(this.key); }
-	readonly key: string;
-	private owner?: SourceRef | null;
-	private isExcluded?: boolean;
 
-	constructor(readonly file: string, private readonly paths: PreparedProjectSources, owner?: SourceRef) {
-		this.owner = owner;
-		this.key = keyOfPath(file);
+	private constructor(readonly file: string, readonly key: string, private readonly paths: PreparedProjectSources,
+		private owner?: SourceRef | null, private isExcluded?: boolean) {}
+
+	static resolve(file: string, paths: PreparedProjectSources): ResolvedSourcePath {
+		return new ResolvedSourcePath(file, keyOfPath(file), paths);
+	}
+
+	static [admitChild](file: string, key: string, paths: PreparedProjectSources, owner: SourceRef): ResolvedSourcePath {
+		return new ResolvedSourcePath(file, key, paths, owner, false);
 	}
 
 	get source(): SourceRef | undefined {
@@ -210,10 +201,6 @@ export class ResolvedSourcePath {
 
 	get excluded(): boolean {
 		return this.isExcluded ??= this.paths.excludedDirectory(this.file);
-	}
-
-	[admitChild](): void {
-		this.isExcluded = false;
 	}
 
 	admit(expected?: string): SourceRef {

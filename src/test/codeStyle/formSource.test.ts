@@ -37,6 +37,7 @@ suite('Code Style #97: формы, инвентарь и Git', () => {
 				const modulePath = edt ? 'Module.bsl' : 'Form/Module.bsl';
 				const forms = path.join(documents, 'Order', 'Forms');
 				const content = await write(path.join(forms, 'BaseForm', leaf));
+				await write(path.join(path.dirname(content), edt ? 'Form.xml' : 'Form.form'));
 				await write(path.join(forms, path.basename(leaf)));
 				const nested = await write(path.join(documents, 'Nested', 'Forms', 'BaseForm', leaf));
 				const blocked = await write(path.join(documents, 'Blocked', 'Forms', 'BaseForm', leaf));
@@ -61,7 +62,7 @@ suite('Code Style #97: формы, инвентарь и Git', () => {
 				assert.equal(isFormContentPath(stray), false);
 				assert.equal(scanFileKind(content), 'form');
 				assert.equal(scanFileKind(module), 'bsl');
-				const denied = await provider.enumerate(project, { sourceKeys, files: [fileUri(nested), fileUri(blocked)],
+				const denied = await provider.enumerate(project, { sourceKeys, files: [fileUri(nested), fileUri(blocked), fileUri(module)],
 					targetKeys: [targetKeyOf(processor, 'form', content)] }, token);
 				assert.equal(denied.complete, true);
 				assert.deepEqual(denied.targets, []);
