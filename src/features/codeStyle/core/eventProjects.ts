@@ -311,7 +311,7 @@ export class EventProjects implements vscode.Disposable {
 		return true;
 	}
 	refresh(files?: readonly string[], discoverProjects = false): void {
-		if (!this.disposed && (this.rules.list().length || this.known.size || this.explicit.size)) {
+		if (!this.disposed && (this.rules.size || this.known.size || this.explicit.size)) {
 			this.ready = this.refreshProjects(true, files, discoverProjects);
 		}
 	}
@@ -445,7 +445,7 @@ export class EventProjects implements vscode.Disposable {
 		const key = projectKeyOf(root);
 		try {
 			const known = this.known.get(key);
-			if (this.rules.list().length) {
+			if (this.rules.size) {
 				const settings = state.settings;
 				const revisions = Object.fromEntries(this.rules.list().map(rule => [rule.id, settings?.rules[rule.id]?.revision]));
 				const changed = new Set(this.store.setRuleRevisions(key, revisions, true, settingsRuleEvidence(this.rules, settings)));

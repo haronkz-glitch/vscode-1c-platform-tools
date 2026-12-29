@@ -20,6 +20,7 @@ import { checkAdoptedFlags } from './adoptedFlagsFormats';
 import { issuedTicket, environment, type Environment, rule, token, deferred, effective, readClientFlags } from './helpers';
 import { plannerFixture } from './plannerFixture';
 import { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
+import { unconfirmedBslRules } from '../../features/codeStyle/core/bslSaveResults';
 import { ScanScheduler } from '../../features/codeStyle/core/scheduler';
 import * as scanWorkQueue from '../../features/codeStyle/core/scanWorkQueue';
 import { RuleRegistry } from '../../features/codeStyle/core/ruleCatalog/ruleRegistry';
@@ -39,7 +40,7 @@ import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import { WorkerPool } from '../../features/codeStyle/workers/workerPool';
 import { exportedRule, fingerprint } from '../../features/codeStyle/userRules/ruleModule';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import type { ScanResult, ScanScope } from '../../features/codeStyle/core/types';
+import type { PairResult, ScanResult, ScanScope } from '../../features/codeStyle/core/types';
 import type { SourceInventory, SourceProvider } from '../../features/codeStyle/contracts/sourceProvider';
 import type { SourceKind, TargetDescriptor } from '../../features/codeStyle/contracts/targets';
 import type { DispatchMessage } from '../../features/codeStyle/workers/dispatcherProtocol';
@@ -591,6 +592,81 @@ suite('Code Style: Planner', () => {
 		return { scan, pool, subject, dispose: () => { subject.dispose(); return pool.dispose(); } };
 	}
 
+	const row = (targetKey: string, status: PairResult['status'], ruleId = 'test-a'): PairResult =>
+		({ targetKey, ruleId, status, issues: 0 });
+	for (const variant of ['empty', 'single', 'cancelled', 'rejected'] as const) {
+		test('#136: доставка строк fence обработчикам сохранений — ' + variant, async () => {
+			const delivered: [string, readonly PairResult[] | undefined][] = [], retries: string[] = [];
+			const pairs = [row('A', 'completed'), row('A', 'error'), row('B', 'cancelled'), row('D', 'completed')];
+			const keys = variant === 'empty' ? [] : variant === 'single' ? ['B'] : ['C1', 'A', 'B', 'C2'];
+			let registered: string[] | undefined;
+			const subject = await plannerFixture(async () => e.project, async ({ saves }) => {
+				for (const key of keys) {
+					saves.set(key[0], accepted => {
+						delivered.push([key, accepted]);
+						const local = [{ ...row(key[0], 'completed'), applied: true }];
+						if (unconfirmedBslRules(['test-a'], accepted, local).length) { retries.push(key); }
+					});
+				}
+				registered = [...saves.keys()];
+				return { targets: [], errors: [], revision: 'empty', complete: true };
+			});
+			const requested: ScanScope = { projectRoot: e.root, mode: 'full' };
+			const finished: ScanResult = { requested, projectKey: e.project.key, runId: 'saves', complete: false,
+				status: 'cancelled', actualTargets: ['A', 'B', 'D'], pairs, errors: [], issues: 0 };
+			const abandoned: string[] = [];
+			const pool = {
+				onDidChangeCapacity: () => new vscode.Disposable(() => {}),
+				dispatcher: { nextId: () => 1, send() {} },
+				storeClient: { available: true, storeGeneration: 1, ready() {}, project() {}, openRun() {}, endPlanning() {},
+					abandonRun: (id: string) => abandoned.push(id),
+					async fence() {
+						if (variant === 'rejected') { throw new Error('Отказ fence'); }
+						return finished;
+					} },
+			} as unknown as WorkerPool;
+			const active = new subject.ScanPlanner(rules, sources, new SettingsProvider(rules), callbackEngine(), e.store, pool);
+			try {
+				const result = await active.scan(requested, 'saves', 1, token);
+				assert.deepStrictEqual(registered, variant === 'empty' ? [] : variant === 'single' ? ['B'] : ['C', 'A', 'B']);
+				if (variant === 'rejected') {
+					assert.deepStrictEqual(abandoned, ['saves']);
+					assert.strictEqual(result.status, 'error');
+					assert.strictEqual(result.errors.at(-1)?.code, 'workerFailed');
+				} else { assert.strictEqual(result, finished); }
+				assert.deepStrictEqual(delivered, variant === 'cancelled' ? [['C2', []], ['A', [pairs[0], pairs[1]]], ['B', [pairs[2]]]] :
+					variant === 'single' ? [['B', [pairs[2]]]] : []);
+				assert.deepStrictEqual(retries, variant === 'cancelled' ? ['C2', 'B'] : variant === 'single' ? ['B'] : []);
+			} finally { active.dispose(); }
+		});
+	}
+	test('#136: подтверждение любой строкой и порядок повторов, локально только applied', () => {
+		const ids = ['x', 'z', 'y', 'w', 'z'];
+		const pairs = [row('A', 'completed', 'x'), row('A', 'error', 'x'),
+			row('A', 'error', 'y'), row('A', 'skipped', 'y'), row('A', 'stale', 'z')];
+		const local = pairs.map(pair => ({ ...pair, applied: pair.ruleId !== 'x' }));
+		assert.deepStrictEqual(unconfirmedBslRules(ids, pairs), ['z', 'w', 'z']);
+		assert.deepStrictEqual(unconfirmedBslRules(ids, undefined, local), ['x', 'z', 'w', 'z']);
+		assert.deepStrictEqual(unconfirmedBslRules(['x'], undefined, local), ['x']);
+	});
+	test('#136: перекрывающиеся проходы ждут подтверждения только от принявших правило', () => {
+		const passes = [['x', 'y', 'w'], ['y', 'w', 'z']];
+		const finish: ((rows: PairResult[]) => void)[] = [], retries: string[][] = [];
+		for (const ids of passes) {
+			planner['updates'].set((_update, fallback) => {
+				finish.push(rows => fallback(unconfirmedBslRules(ids, rows)));
+				return ids;
+			}, () => {});
+		}
+		const { projectKey, targetKey, sourceKey } = e.target;
+		const claimed = planner.updateBsl({ projectKey, targetKey, sourceKey, version: 'new', sequence: 1, generation: 0 },
+			ids => retries.push(ids));
+		assert.deepStrictEqual([...claimed], ['x', 'y', 'w', 'z']);
+		finish[0]([]);
+		assert.deepStrictEqual(retries, [['x']]);
+		finish[1]([row(targetKey, 'completed', 'y')]);
+		assert.deepStrictEqual(retries, [['x'], ['w', 'z']]);
+	});
 	test('#80: full discovery sends 2003 descriptors while eight commits are held', async function () {
 		this.timeout(60_000);
 		for (let i = 0; i < 2002; i += 64) {

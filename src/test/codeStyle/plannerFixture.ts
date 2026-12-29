@@ -6,6 +6,7 @@ import * as identity from '../../features/codeStyle/core/identity';
 import { IssueStore } from '../../features/codeStyle/core/issueStore';
 import type { ScanPlanner } from '../../features/codeStyle/core/scanPlanner';
 import * as bslProducer from '../../features/codeStyle/core/bslProducer';
+import * as bslSaveResults from '../../features/codeStyle/core/bslSaveResults';
 import * as settingsScanWork from '../../features/codeStyle/core/settingsScanWork';
 import * as settingsObservation from '../../features/codeStyle/core/settingsObservation';
 import * as scanLedger from '../../features/codeStyle/core/store/scanLedger';
@@ -18,9 +19,10 @@ import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
 import { createConfigurationCache } from '../../features/codeStyle/execution/engine';
 
-export function plannerFixture(projectByExplicitRoot: typeof projects.projectByExplicitRoot) {
+export function plannerFixture(projectByExplicitRoot: typeof projects.projectByExplicitRoot, produceBsl = bslProducer.produceBsl) {
 	return loadSubject<{ ScanPlanner: typeof ScanPlanner }>('core/scanPlanner.ts', {
-		'./bslProducer': bslProducer,
+		'./bslProducer': { ...bslProducer, produceBsl },
+		'./bslSaveResults': bslSaveResults,
 		'./settingsScanWork': settingsScanWork, './settingsObservation': settingsObservation,
 		'./store/scanLedger': scanLedger, '../workers/assignmentLifecycle': assignmentLifecycle,
 		'../workers/storeProtocol': storeProtocol,

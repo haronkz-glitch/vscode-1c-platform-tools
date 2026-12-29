@@ -9,6 +9,7 @@ import type { ModuleBinding, RuleBinding } from '../requests/targetData';
 export class RuleRegistry {
 	private readonly entries = new Map<string, { definition: RuleDefinition; binding: RuleBinding; origin: RuleOrigin }>();
 	private revision = 0;
+	get size(): number { return this.entries.size; }
 	get registryRevision(): number { return this.revision; }
 
 	private add(definitions: readonly RuleDefinition[], origin: RuleOrigin, bindings?: ReadonlyMap<string, ModuleBinding>, defaultKind: 'builtin' | 'unbound' = 'unbound'): void {

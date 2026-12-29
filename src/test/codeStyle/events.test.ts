@@ -262,7 +262,7 @@ suite('Code Style: события', () => {
 
 	for (const save of [true, false]) {
 		test('Первая пара с dirty при включении ждёт очистки без повторного назначения, сохранение ' + save, async () => {
-			const { project, uri, ticket } = await hiddenInput();
+			const { project, uri, ticket, root } = await hiddenInput();
 			const activate = (active: boolean) => events.applySourceSettings(project.key,
 				{ ...settings.safeRead(e.root), disabledSources: active ? [] : [e.target.sourceKey] }, project);
 			const change = (isDirty: boolean) => {
@@ -282,6 +282,13 @@ suite('Code Style: события', () => {
 			let retries = 0;
 			e.store.onDidChangeBeforeCommit(() => retries++);
 			assert.ok(!await commit(1));
+			const id = identity.canonicalFileUri(uri.toString());
+			assert.strictEqual(events['dirty'].get(id)?.root, identity.canonicalFileUri(root));
+			assert.ok(e.store.isDirtyFile(id));
+			assert.ok(!events['reads'].has(id));
+			const revision = e.store.inventoryRevision(project.key);
+			change(true);
+			assert.strictEqual(e.store.inventoryRevision(project.key), revision);
 			assert.ok(!await commit(2));
 			await settle();
 			assert.deepStrictEqual([retries, scopes], [0, []]);
@@ -939,6 +946,12 @@ suite('Code Style: события', () => {
 				assert.deepStrictEqual(confirmed, [[e.root, identity.canonicalFileUri(e.target.uri), e.target.sourceKey,
 					observation.generation, version]]);
 			}
+			if (action === 'close') {
+				const id = identity.canonicalFileUri(e.target.uri);
+				assert.ok(!events['dirty'].has(id) && !e.store.isDirtyFile(id));
+				dirty.fire({ document: { ...changed } } as vscode.TextDocumentChangeEvent);
+				assert.ok(events['dirty'].has(id) && e.store.isDirtyFile(id));
+			}
 		});
 	}
 	test('Первичная проверка выполняется один раз и учитывает настройку фоновых проверок', async () => {
@@ -976,12 +989,36 @@ suite('Code Style: события', () => {
 		assert.equal(scopes.some(args => args[1] === form && (args[3] as string[]).includes('metadata')), false);
 	});
 	test('0057: dirty немедленно скрывает замечания, save и watcher одной версии объединяются', async () => {
-		await e.store.commit(await e.ticket(), [e.issue()]);
+		const other = await environment();
 		const document = { uri: vscode.Uri.parse(e.target.uri), isDirty: true } as vscode.TextDocument;
-		dirty.fire({ document } as vscode.TextDocumentChangeEvent);
-		assert.deepStrictEqual(e.store.getIssues(), []);
+		const id = identity.canonicalFileUri(e.target.uri);
+		const edit = () => dirty.fire({ document } as vscode.TextDocumentChangeEvent);
+		try {
+			e.store.setRuleRevisions(other.project.key, { 'test-a': 'r1' });
+			assert.ok(await e.store.commit(await other.ticket(), [other.issue('neighbor')]));
+			assert.ok(await e.store.commit(await e.ticket(), [e.issue()]));
+			const neighbor = e.store.getIssues({ projectKey: other.project.key });
+			assert.strictEqual(neighbor.length, 1);
+			assert.strictEqual(e.store.getIssues().length, 2);
+			const before = e.store.fileGeneration(id);
+			edit();
+			assert.deepStrictEqual(e.store.getIssues(), neighbor);
+			const generation = e.store.fileGeneration(id), revision = e.store.inventoryRevision(e.project.key);
+			assert.ok(generation > before);
+			for (let repeat = 0; repeat < 3; repeat++) {
+				assert.ok(events['dirty'].has(id));
+				assert.strictEqual(events['dirty'].get(id), undefined);
+				assert.ok(e.store.isDirtyFile(id));
+				assert.ok(!events['reads'].has(id));
+				edit();
+				assert.strictEqual(e.store.fileGeneration(id), generation);
+				assert.strictEqual(e.store.inventoryRevision(e.project.key), revision);
+				assert.deepStrictEqual(e.store.getIssues(), neighbor);
+			}
+		} finally { await other.cleanup(); }
 		saved.fire({ ...document, isDirty: false } as vscode.TextDocument);
 		await settle();
+		assert.ok(!events['dirty'].has(id) && !e.store.isDirtyFile(id));
 		const count = scopes.length;
 		assert.ok(count > 0);
 		watcher.fire(document.uri);
@@ -989,11 +1026,12 @@ suite('Code Style: события', () => {
 		assert.strictEqual(scopes.length, count);
 		auto = false;
 		configuration.fire({ affectsConfiguration: () => true });
-		dirty.fire({ document } as vscode.TextDocumentChangeEvent);
+		edit();
+		assert.ok(events['dirty'].has(id) && e.store.isDirtyFile(id));
 		saved.fire({ ...document, isDirty: false } as vscode.TextDocument);
 		await settle();
 		assert.strictEqual(scopes.length, count);
-		assert.deepStrictEqual(e.store.getIssues(), []);
+		assert.deepStrictEqual(e.store.getIssues({ projectKey: e.project.key }), []);
 	});
 	test('011-04-0008: первая доставка watcher после частичной проверки планирует соседние пары', async () => {
 		const base = await e.ticket(), moduleUri = vscode.Uri.parse(e.target.uri);

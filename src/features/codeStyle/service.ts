@@ -280,7 +280,7 @@ export class CodeStyleService implements vscode.Disposable {
 	}
 	private changeRules(kind: RulesChangedEvent['kind'], mutate: () => readonly string[], previous?: RuleBinding): boolean {
 		this.ensureRuleChangeAllowed();
-		const first = kind === 'added' && this.rules.list().length === 0;
+		const first = kind === 'added' && this.rules.size === 0;
 		const ruleIds = this.withRuleChange(mutate);
 		if (!ruleIds.length) { return false; }
 		this.publishRuleChange(kind, ruleIds, first, previous);

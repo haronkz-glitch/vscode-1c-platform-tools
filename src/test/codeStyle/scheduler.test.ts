@@ -65,20 +65,29 @@ suite('Code Style: очередь', () => {
 		}
 		await e.cleanup();
 	});
-	test('0046: Пустой реестр не запускает Planner', async () => {
+	test('0046: Пустой реестр пропускает Planner, отключённое правило доходит до отбора', async () => {
 		const empty = new RuleRegistry();
 		const planner = new ScanPlanner(empty, new SourceRegistry(), new SettingsProvider(empty), new CodeStyleEngine(), e.store);
-		planner.scan = async () => assert.fail('Тестовые данные');
+		const planned: ScanScope[] = [];
+		planner.scan = async scope => { planned.push(scope); return result(scope); };
 		const queue = new ScanScheduler(planner, empty, e.store);
 		const states: string[] = [];
 		const sub = queue.onDidChangeScanState(scan => states.push(scan.status));
 		try {
-			assert.strictEqual((await queue.run({ projectRoot: e.root, mode: 'full' })).status, 'noApplicableRules');
-			assert.deepStrictEqual(states, ['queued', 'noApplicableRules']);
+			const full = { projectRoot: e.root, mode: 'full' } as const;
+			for (const scope of [full, { ...full, sourceKeys: [] }]) {
+				assert.strictEqual((await queue.run(scope)).status, 'noApplicableRules');
+				assert.deepStrictEqual(states.splice(0), ['queued', 'noApplicableRules']);
+			}
+			assert.deepStrictEqual(planned, []);
+			empty.register(rule('off', { defaultEnabled: false }));
+			await queue.run(full);
+			assert.deepStrictEqual(planned, [full]);
 		}
 		finally {
 			sub.dispose();
 			queue.dispose();
+			planner.dispose();
 		}
 	});
 	function clock() {
@@ -114,6 +123,68 @@ suite('Code Style: очередь', () => {
 			time.restore();
 		}
 	});
+	test('#136: повтор продлевает только A и сохраняет последний объект пары на первой позиции', () => {
+		const time = clock();
+		try {
+			const a = { targetKey: 'A', ruleId: 'a' }, b = { targetKey: 'A', ruleId: 'b' };
+			const other = { targetKey: 'B', ruleId: 'x' }, last = { ...a }, c = { targetKey: 'A', ruleId: 'c' };
+			identity.originalBslUris.set(last, e.target.uri);
+			scheduler.schedulePairs(e.root, [a, other, b, last]);
+			time.advance(200);
+			scheduler.schedulePairs(e.root, [c]);
+			time.advance(100);
+			time.fire();
+			assert.deepStrictEqual(calls.map(call => call.scope), [{ projectRoot: e.root, mode: 'partial', pairs: [other] }]);
+			time.advance(200);
+			time.fire();
+			assert.deepStrictEqual(calls.map(call => call.scope.pairs), [[other], [last, b, c]]);
+			const actual = calls[1].scope.pairs![0];
+			assert.strictEqual(actual, last);
+			assert.strictEqual(identity.originalBslUris.get(actual), e.target.uri);
+			assert.strictEqual(calls[1].scope.sourceKeys, undefined);
+		} finally { time.restore(); }
+	});
+	test('#136: одна пачка выпускает Z и A вместе через 300 мс от входа после адресной отмены', () => {
+		const time = clock();
+		try {
+			const z = { targetKey: 'Z', ruleId: 'test-a' }, a = { ...z, targetKey: 'A' };
+			scheduler.schedulePairs(e.root, [a], 'drop');
+			const pairs = [z, { targetKey: 'Z', ruleId: 'test-b' }, a];
+			Object.defineProperty(pairs, 2, { get: () => { time.advance(1); return a; } });
+			scheduler.schedulePairs(e.root, pairs, 'keep');
+			scheduler.cancelRules(e.project.key, ['test-b']);
+			scheduler.cancelSources(e.project.key, ['drop']);
+			time.advance(299);
+			time.fire();
+			assert.deepStrictEqual(calls.map(({ scope }) => [scope.sourceKeys, scope.pairs]), [[['keep'], [z, a]]]);
+			assert.strictEqual(time.callbacks.size, 0);
+		} finally { time.restore(); }
+	});
+	for (const second of ['b', 'a']) {
+		test('#136: повтор пачки a,' + second + ' отделён от новой одиночной пары', async () => {
+			const time = clock();
+			try {
+				const a = { targetKey: 'A', ruleId: 'a' }, next = { ...a, ruleId: second }, c = { ...a, ruleId: 'c' };
+				scheduler.schedulePairs(e.root, [a, next], 'source');
+				time.advance(300);
+				time.fire();
+				calls[0].finish({ ...result(calls[0].scope), complete: false, status: 'error',
+					errors: [{ code: 'sourceInventoryChanged', message: 'Снимок дерева изменился' }] });
+				await new Promise<void>(done => setImmediate(done));
+				time.advance(200);
+				scheduler.schedulePairs(e.root, [c], 'source');
+				time.advance(100);
+				time.fire();
+				const expected = second === 'a' ? [next] : [a, next];
+				assert.deepStrictEqual(calls.map(({ scope }) => [scope.pairs, scope.files, scope.targetKeys, scope.sourceKeys]),
+					[0, 1].map(() => [expected, [], [], ['source']]));
+				time.advance(200);
+				time.fire();
+				assert.deepStrictEqual(calls.slice(2).map(call => call.scope),
+					[{ projectRoot: e.root, mode: 'partial', pairs: [c], sourceKeys: ['source'] }]);
+			} finally { time.restore(); }
+		});
+	}
 	test('#85: подтверждение записи повышает ожидающую проверку в рамках прежнего debounce', () => {
 		const time = clock(), { uri, sourceKey } = e.target;
 		const observation = { generation: 0, version: 'v1', sequence: 4, written: false };

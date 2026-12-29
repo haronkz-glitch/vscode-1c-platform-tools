@@ -59,10 +59,10 @@ export function deferred<T>() {
 	const promise = new Promise<T>((done) => { resolve = done; });
 	return { promise, resolve };
 }
-export async function within<T>(promise: Promise<T>): Promise<T> {
+export async function within<T>(promise: Promise<T>, timeoutMs = 1500): Promise<T> {
 	let timer: NodeJS.Timeout | undefined;
 	const timeout = new Promise<never>((_, reject) => {
-		timer = setTimeout(() => reject(new Error('Не достигнут контрольный барьер')), 1500);
+		timer = setTimeout(() => reject(new Error('Не достигнут контрольный барьер')), timeoutMs);
 	});
 	try { return await Promise.race([promise, timeout]); }
 	finally { clearTimeout(timer); }

@@ -66,7 +66,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 				for (const { uri, isDirty } of vscode.workspace.textDocuments) {
 					if (isDirty && uri.scheme === 'file') {
 						const roles = this.fileRoles(known, uri.fsPath);
-						if (roles.data || roles.target?.kind === 'form') { this.markDirty(canonicalFileUri(uri.toString()), known, uri.fsPath, roles); }
+						if (roles.data || roles.target?.kind === 'form') { this.markDirty(canonicalFileUri(uri.toString()), uri.fsPath, roles); }
 					}
 				}
 			}, sourceWatchChanged);
@@ -79,7 +79,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 					const known = this.projects.owner(document.uri.fsPath);
 					const roles = this.fileRoles(known, document.uri.fsPath);
 					if (this.store.tracksUri(id) || roles.target || roles.data) {
-						this.markDirty(id, known, document.uri.fsPath, roles);
+						this.markDirty(id, document.uri.fsPath, roles);
 					}
 				} else { this.documentClean(document.uri, id); }
 			}),
@@ -170,14 +170,17 @@ export class CodeStyleEvents implements vscode.Disposable {
 		this.scheduler.schedule(known.project.root, form.uri, undefined, ['form'], [owner.key]);
 		return affected.filter(pair => !(pair.sourceKey === owner.key && pair.sourceKind === 'form' && pair.targetUri === form.uri));
 	}
-	private markDirty(id: string, known: KnownProject | undefined, file: string, roles: ReturnType<CodeStyleEvents['fileRoles']>): void {
+	private markDirty(id: string, file: string, roles: ReturnType<CodeStyleEvents['fileRoles']>): void {
+		const { known, data } = roles;
+		const change = data && inventoryChange(data, file);
+		if (this.dirty.has(id) && this.dirty.get(id)?.root === change?.root &&
+			this.store.isDirtyFile(id) && !this.reads.has(id)) { return; }
 		const release = 'hold' in this.store && this.store.hold(new Set(known ? [known.project.key] : this.store.trackedProjects(id)), file);
-		try { this.invalidateDirty(id, known, file, roles); }
+		try { this.invalidateDirty(id, file, roles, change); }
 		finally { if (release) { release(); } }
 	}
-	private invalidateDirty(id: string, known: KnownProject | undefined, file: string, roles: ReturnType<CodeStyleEvents['fileRoles']>): void {
-		const { data: source, target } = roles;
-		const change = source && inventoryChange(source, file);
+	private invalidateDirty(id: string, file: string, roles: ReturnType<CodeStyleEvents['fileRoles']>, change: InventoryChange | undefined): void {
+		const { known, target } = roles;
 		if (this.dirty.has(id)) {
 			if (this.dirty.get(id)?.root === change?.root) { return; }
 			this.clearDirty(id);
@@ -261,7 +264,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		}
 		this.readInputChanged?.(uri.fsPath, created);
 		const id = canonicalFileUri(uri.toString());
-		if (!this.rules.list().length) { this.clearDirty(id); return; }
+		if (!this.rules.size) { this.clearDirty(id); return; }
 		const known = this.projects.owner(uri.fsPath);
 		if (known && this.projects.bindingChanged(known, uri.fsPath)) { return; }
 		const roles = this.fileRoles(known, uri.fsPath);
@@ -334,7 +337,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		}
 		if (vscode.workspace.textDocuments.some(document => document.isDirty && document.uri.scheme === 'file' &&
 			canonicalFileUri(document.uri.toString()) === id)) {
-			this.markDirty(id, known, uri.fsPath, roles);
+			this.markDirty(id, uri.fsPath, roles);
 			return;
 		}
 		const reverted = this.store.isDirtyFile(id);
@@ -515,7 +518,7 @@ export class CodeStyleEvents implements vscode.Disposable {
 		if (this.disposed || uri.scheme !== 'file') { return; }
 		this.readInputChanged?.(uri.fsPath, true);
 		const id = canonicalFileUri(uri.toString());
-		if (!this.rules.list().length) { this.clearDirty(id); return; }
+		if (!this.rules.size) { this.clearDirty(id); return; }
 		const waiting = this.clearDirty(id);
 		const known = this.projects.owner(uri.fsPath);
 		if (known && this.projects.bindingChanged(known, uri.fsPath)) { return; }

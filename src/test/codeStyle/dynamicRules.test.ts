@@ -59,7 +59,7 @@ import * as validateRule from '../../features/codeStyle/core/ruleCatalog/validat
 import * as layout from '../../shared/projectLayout';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
-import { withFacts, deferred, environment, finishCleanups, rule, type Environment } from './helpers';
+import { withFacts, deferred, environment, finishCleanups, rule, within, type Environment } from './helpers';
 import { plannerFixture } from './plannerFixture';
 import { loadSubject } from './loadSubject';
 
@@ -495,6 +495,98 @@ suite('Code Style: динамическое управление правила�
 		} finally { inventory.mock.restore(); }
 	});
 
+	test('#136 S3: Store подтверждает новые версии двух модулей и повторяет только ошибочную пару', async function () {
+		this.timeout(40_000);
+		automatic = true;
+		await openFixture(true);
+		const files = [vscode.Uri.parse(a.target.uri), vscode.Uri.file(await a.write('CommonModules/Zeta/Ext/Module.bsl'))];
+		const keys = files.map(uri => identity.targetKeyOf({ key: a.target.sourceKey }, 'bsl', uri.fsPath));
+		const markers = ['// version A after saving', '// version B after saving with error'];
+		const ids = ['saved-a', 'saved-b'];
+		const definitions = ids.map(id => rule(id, { requires: ['read'] }));
+		const bindings = new Map<string, { kind: 'module'; path: string; fingerprint: string }>();
+		for (const definition of definitions) {
+			const script = `module.exports = { ...${JSON.stringify(definition)}, async check(ctx) {
+				const { text } = await ctx.read();
+				if (!${JSON.stringify(markers)}.includes(text)) { throw new Error('Old version ' + text); }
+				if (${JSON.stringify(definition.id)} === 'saved-b') { return []; }
+				if (text === ${JSON.stringify(markers[1])}) { throw new Error('Rejected ' + text); }
+				return [{ message: text, location: { uri: ctx.target.uri,
+					range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } } }];
+			} };`;
+			const file = await a.write(definition.id + '.cjs', script);
+			bindings.set(definition.id, { kind: 'module', path: file, fingerprint: createHash('sha256').update(script).digest('hex') });
+		}
+		service.addUserRules(definitions, bindings);
+		await within(projects.ready!, 10_000);
+		await waitForScans(10_000);
+		const filter = { projectKey: a.project.key };
+		assert.deepEqual((await within(service.getIssues(filter), 10_000)).pairStates, []);
+		const dispatcher = service['pool'].dispatcher!, scheduler = service['scheduler'];
+		const open = dispatcher.open, batch = deferred<void>(), entered = deferred<void>(), release = deferred<void>();
+		const original = new Map<string, string | undefined>();
+		const updates = mock.method(scheduler, 'updateBsl'), scheduled = mock.method(scheduler, 'scheduleBslFile');
+		dispatcher.open = function (id, activate, close) {
+			const scan = open.call(this, id, async message => {
+				if (keys.includes(message.targetKey)) {
+					if (message.sequence === 0) { entered.resolve(); }
+					await release.promise;
+				}
+				await activate(message);
+			}, close);
+			const send = scan.send;
+			scan.send = message => {
+				send(message);
+				if (message.type !== 'batch') { return; }
+				for (const { target } of message.entries) { original.set(target.targetKey, target.sourceVersion); }
+				if (keys.every(key => original.has(key))) { batch.resolve(); }
+			};
+			return scan;
+		};
+		const run = service.scanProject(a.root);
+		const changes: Promise<string>[] = [];
+		const errors: unknown[] = [];
+		try {
+			await within(Promise.race([Promise.all([batch.promise, entered.promise]),
+				run.then(result => assert.fail(JSON.stringify(result)))]), 10_000);
+			for (const [index, uri] of files.entries()) {
+				changes.push(fs.writeFile(uri.fsPath, markers[index]).then(async () => {
+					const version = await fileFingerprint(uri.fsPath);
+					await service['events']['changedFile'](uri, false, true);
+					return version;
+				}));
+			}
+			const versions = await within(Promise.all(changes), 10_000);
+			for (const [index, key] of keys.entries()) { assert.notEqual(versions[index], original.get(key)); }
+			assert.deepEqual(updates.mock.calls.map(({ arguments: [update], result }) =>
+				[update.targetKey, update.version, [...(result ?? [])]]).sort(),
+				keys.map((key, i) => [key, versions[i], ids]).sort());
+			release.resolve();
+			const result = await within(run, 10_000);
+			assert.equal(result.requested.mode, 'full');
+			assert.equal(result.checkMode, 'all');
+			assert.equal(result.complete, false);
+			assert.deepEqual(result.pairs.map(pair => [pair.targetKey, pair.ruleId, pair.status, pair.issues]), [
+				[keys[0], ids[0], 'completed', 1], [keys[0], ids[1], 'completed', 0],
+				[keys[1], ids[0], 'error', 0], [keys[1], ids[1], 'completed', 0],
+			], JSON.stringify(result.errors));
+			assert.ok(result.pairs[2].error?.message.includes('Rejected ' + markers[1]), JSON.stringify(result.pairs[2]));
+			assert.deepEqual(scheduled.mock.calls.map(({ arguments: [root, uri, rules, source, observation] }) =>
+				[root, uri, rules, source, observation.version, observation.written]),
+				[[a.root, identity.canonicalFileUri(files[1].toString()), [ids[0]], a.target.sourceKey, versions[1], true]]);
+			const { issues } = await within(service.getIssues(filter), 10_000);
+			assert.deepEqual(issues.map(issue => [issue.targetKey, issue.ruleId, issue.sourceVersion, issue.message]),
+				[[keys[0], ids[0], versions[0], markers[0]]]);
+		} catch (error) { errors.push(error); }
+		finally {
+			release.resolve();
+			await finishCleanups(errors, [
+				() => within(Promise.allSettled([...changes, run]), 10_000),
+				() => { dispatcher.open = open; }, () => updates.mock.restore(), () => scheduled.mock.restore(),
+				() => waitForScans(10_000),
+			]);
+		}
+	});
 	test('#96 A6: Dispatcher получает только недостающее worker-правило', async function () {
 		this.timeout(20_000);
 		automatic = true;

@@ -127,6 +127,11 @@ suite('Code Style: реестры', () => {
 	test('0011: Регистрация и стабильный порядок', () => {
 		const r = new RuleRegistry();
 		const a = rule('test-a', { area: 'metadata', category: 'security', sourceKinds: ['bsl', 'metadata'] });
+		assert.strictEqual(r.size, 0);
+		r.addUserRules([rule('test-b')]);
+		assert.strictEqual(r.size, 1);
+		assert.ok(r.removeUserRule('test-b'));
+		assert.strictEqual(r.size, 0);
 		r.register(rule('test-b'));
 		r.register(a);
 		assert.strictEqual(r.get(a.id), a);

@@ -5,6 +5,7 @@ import { SettingsScanWork, settingsRuleEvidence } from './settingsScanWork';
 import { settingsObservation } from './settingsObservation';
 import { assignmentFlags } from '../workers/assignmentLifecycle';
 import { produceBsl, runSavedBsl, type AcceptUpdate, type IssuedBslTarget, type SavedBslFiles } from './bslProducer';
+import { finishBslSaves, type BslSaves } from './bslSaveResults';
 import type { DispatchClient } from '../workers/dispatchClient';
 import type { Revocation, ScanPlan } from '../workers/dispatcherProtocol';
 import * as vscode from 'vscode';
@@ -443,7 +444,7 @@ export class ScanPlanner {
 				staleByTarget.set(target.targetKey, bslError('staleSource', 'Версия цели изменилась во время обхода.', target));
 			}
 		};
-		const saves = new Map<string, (accepted?: readonly PairResult[]) => void>();
+		const saves: BslSaves = new Map();
 		let planId: number | undefined;
 		const bslPlan = (dispatcher: DispatchClient): number => {
 			if (planId !== undefined) { return planId; }
@@ -888,7 +889,7 @@ export class ScanPlanner {
 					const finished = await remote.fence({ scan, included, retain, coverage: coverageFacts, reconcile: reconciliation,
 						outcome: { cancelled, enumerateComplete, inventoryCurrent, missing: missing.length, gitStatus, unsupported,
 							inventoryCount: inventories.size } }, sequence);
-					for (const [targetKey, fallback] of saves) { fallback(finished.pairs.filter(pair => pair.targetKey === targetKey)); }
+					finishBslSaves(saves, finished.pairs);
 					return addCoveredCount(finished);
 				}
 			} catch (error) { remote.abandonRun(runId); log.error(String(error)); }

@@ -11,6 +11,7 @@ import { IssueStore } from './issueStore';
 
 const log = logger.scope('code-style');
 const MAX_EXPLICIT_RUNS = 16;
+const DEBOUNCE_MS = 300;
 // Private scheduler metadata is stripped before publishing the public ScanScope.
 const settingsIntent = Symbol('settings reconciliation');
 export const SETTINGS_GIT_SLOT = 'code-style:latest-settings';
@@ -43,7 +44,6 @@ function domain(scope: ScheduledScope): string {
 }
 /** Merge only scopes with the same rule/kind/source restrictions. */
 function mergeScopes(scopes: ScheduledScope[]): ScheduledScope {
-	if (scopes.length === 1) { return scopes[0]; }
 	const pairs = new Map<string, ScanPair>();
 	for (const pair of scopes.flatMap((scope) => scope.pairs ?? [])) {
 		pairs.set(JSON.stringify([pair.ruleId, pair.targetKey]), pair);
@@ -66,9 +66,11 @@ function mergeScopes(scopes: ScheduledScope[]): ScheduledScope {
 		targetKeys: [...new Set(scopes.flatMap((scope) => scope.targetKeys ?? []))],
 		pairs: [...pairs.values()], [bslFile]: observed.size ? observed : undefined };
 }
-function collect(groups: Map<string, ScheduledScope>, scope: ScheduledScope): void {
+function collect(groups: Map<string, ScheduledScope>, scope: ScheduledScope, mergePairs = false): void {
 	const key = domain(scope), previous = groups.get(key);
-	groups.set(key, previous ? mergeScopes([previous, scope]) : scope);
+	if (previous) { scope = mergeScopes([previous, scope]); }
+	else if (mergePairs) { scope = mergeScopes([scope]); }
+	groups.set(key, scope);
 }
 function pendingTargetId(scope: ScanScope): string {
 	return JSON.stringify([scope.mode, scope.sourceKeys, scope.files, scope.pairs?.[0]?.targetKey]);
@@ -192,7 +194,7 @@ export class ScanScheduler implements vscode.Disposable {
 		let terminal: ScanResult;
 		try {
 			if (token.isCancellationRequested) { terminal = this.shortResult(job.scope, 'cancelled', job.runId); }
-			else if (this.registry.list().length === 0 && this.store.checkScope(projectKeyOf(execution.projectRoot)).mode === 'all' &&
+			else if (this.registry.size === 0 && this.store.checkScope(projectKeyOf(execution.projectRoot)).mode === 'all' &&
 				execution.mode === 'full' && !execution.sourceKeys?.length) {
 				terminal = this.shortResult(job.scope, 'noApplicableRules', job.runId);
 			}
@@ -264,7 +266,9 @@ export class ScanScheduler implements vscode.Disposable {
 			pending.due = undefined;
 			if (pending.targets.size) { this.flushAt(key, pending, nextDue); }
 			else { this.pending.delete(key); }
-			for (const scopes of ready.values()) { this.startBackground(mergeScopes(scopes)); }
+			for (const scopes of ready.values()) {
+				this.startBackground(scopes.length === 1 ? scopes[0] : mergeScopes(scopes));
+			}
 		}, Math.max(0, due - Date.now()));
 	}
 	private startBackground(scope: ScheduledScope): void {
@@ -331,8 +335,8 @@ export class ScanScheduler implements vscode.Disposable {
 		this.scheduleScope(job.savedBsl ? { ...scope, [bslFile]: new Map([...job.savedBsl.files].map(([uri, observation]) =>
 			[uri, { ...observation, written: true }])) } : scope);
 	}
-	private scheduleScope(scope: ScheduledScope): void {
-		if (this.disposed || this.registry.list().length === 0) { return; }
+	private scheduleScope(scope: ScheduledScope, pairsDue?: number): void {
+		if (this.disposed || this.registry.size === 0) { return; }
 		const key = projectKeyOf(scope.projectRoot);
 		const entry: Pending = this.pending.get(key) ?? { targets: new Map() };
 		const id = pendingTargetId(scope);
@@ -347,8 +351,9 @@ export class ScanScheduler implements vscode.Disposable {
 			}
 			for (const group of older) { target.scopes.delete(group); }
 		}
-		target.due = Date.now() + 300;
-		collect(target.scopes, scope);
+		target.due = pairsDue ?? Date.now() + DEBOUNCE_MS;
+		// A merged batch has files: [] on retry, but its initial pending key must omit files.
+		collect(target.scopes, scope, pairsDue !== undefined && (scope.pairs?.length ?? 0) > 1);
 		entry.targets.set(id, target);
 		this.pending.set(key, entry);
 		this.flushAt(key, entry, Math.min(entry.due ?? Infinity, target.due));
@@ -387,8 +392,15 @@ export class ScanScheduler implements vscode.Disposable {
 	}
 	/** Keep exact dependency pairs instead of forming ruleIds × targetKeys. */
 	schedulePairs(root: string, pairs: readonly ScanPair[], sourceKey?: string): void {
+		const due = Date.now() + DEBOUNCE_MS;
+		const groups = new Map<string, ScanPair[]>();
 		for (const pair of pairs) {
-			this.scheduleScope({ projectRoot: root, mode: 'partial', pairs: [pair], ...(sourceKey && { sourceKeys: [sourceKey] }) });
+			const group = groups.get(pair.targetKey);
+			if (group) { group.push(pair); }
+			else { groups.set(pair.targetKey, [pair]); }
+		}
+		for (const group of groups.values()) {
+			this.scheduleScope({ projectRoot: root, mode: 'partial', pairs: group, ...(sourceKey && { sourceKeys: [sourceKey] }) }, due);
 		}
 	}
 	/** Active operations receive cancellation directly from the project's SourceScope. */
