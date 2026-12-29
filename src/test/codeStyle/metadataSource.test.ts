@@ -597,7 +597,7 @@ suite('Code Style: метаданные', () => {
 		});
 		const diskFs = {
 			...fs,
-			readdir(directory: string, options?: { withFileTypes?: boolean }) {
+			async readdir(directory: string, options?: { withFileTypes?: boolean }) {
 				if (options?.withFileTypes && identity.keyOfPath(directory) === identity.keyOfPath(e.dir)) { walks.push([]); }
 				return options?.withFileTypes ? fs.readdir(directory, { withFileTypes: true }) : fs.readdir(directory);
 			},
