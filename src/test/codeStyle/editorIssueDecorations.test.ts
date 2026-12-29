@@ -2,17 +2,19 @@ import * as assert from 'node:assert/strict';
 import * as vscode from 'vscode';
 import * as cache from '../../features/codeStyle/cache/cache';
 import { loadSubject } from './loadSubject';
-import { issuedTicket, environment, rule, type Environment } from './helpers';
+import { deferred, issuedTicket, environment, rule, within, type Environment } from './helpers';
 import * as identity from '../../features/codeStyle/core/identity';
 import * as diagnostics from '../../features/codeStyle/contracts/diagnostics';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
 import * as presentation from '../../features/codeStyle/presentation/rulePresentation';
 import type { CodeStyleEditorIssueDecorations } from '../../features/codeStyle/presentation/editorIssueDecorations';
+import type { StoreClient } from '../../features/codeStyle/workers/storeClient';
 import type { Issue, Severity } from '../../features/codeStyle/contracts/diagnostics';
 
 suite('Code Style: декорации редактора', () => {
 	let e: Environment;
 	let instance: CodeStyleEditorIssueDecorations;
+	let createInstance: (store: ConstructorParameters<typeof CodeStyleEditorIssueDecorations>[0]) => CodeStyleEditorIssueDecorations;
 	let visible: vscode.TextEditor[];
 	let theme: vscode.ColorThemeKind;
 	let visibleChanged: vscode.EventEmitter<readonly vscode.TextEditor[]>;
@@ -61,12 +63,13 @@ suite('Code Style: декорации редактора', () => {
 		const subject = await loadSubject<typeof import('../../features/codeStyle/presentation/editorIssueDecorations')>(
 			'presentation/editorIssueDecorations.ts', { vscode: { ...vscode, window, workspace },
 				'../cache/cache': cache, '../core/identity': identity, '../contracts/diagnostics': diagnostics, './rulePresentation': presentation });
-		instance = new subject.CodeStyleEditorIssueDecorations(e.store, id => id === 'missing' ? undefined : rule(id, {
+		createInstance = store => new subject.CodeStyleEditorIssueDecorations(store, id => id === 'missing' ? undefined : rule(id, {
 			title: 'Название', description: 'Полное описание', references: [
 				{ title: 'Стандарт', url: 'https://example.com/rule', points: ['1.2'] },
 				{ title: 'Недопустимо', url: 'command:bad' },
 			],
 		}));
+		instance = createInstance(e.store);
 	});
 	teardown(async () => {
 		instance?.dispose(); visibleChanged.dispose(); textChanged.dispose(); themeChanged.dispose();
@@ -239,6 +242,131 @@ suite('Code Style: декорации редактора', () => {
 		assert.ok(await e.store.commit(await e.ticket(), [issue('one', range(0, 0, 0, 2))]));
 		assert.deepEqual(queries, [identity.canonicalFileUri(e.target.uri)]);
 		assert.equal(upperCalls.size, 0);
+	});
+	test('T33-04: незавершённые чтения, split и снятие подсветки один раз', async () => {
+		instance.dispose();
+		const secondCalls: typeof calls = new Map(), neighborCalls: typeof calls = new Map();
+		const neighbor = await vscode.workspace.openTextDocument(vscode.Uri.file(await e.write('Neighbor.bsl', 'abc')));
+		const uri = identity.canonicalFileUri(e.target.uri);
+		const neighborUri = identity.canonicalFileUri(neighbor.uri.toString());
+		let dirty = false;
+		const firstDoc = Object.create(document) as vscode.TextDocument;
+		Object.defineProperty(firstDoc, 'isDirty', { get: () => dirty });
+		const secondDoc = Object.create(firstDoc) as vscode.TextDocument;
+		const first = editor(firstDoc), second = editor(secondDoc, secondCalls);
+		visible = [first, second, editor(neighbor, neighborCalls)];
+		const current = issue('актуальное', range(0, 3, 0, 5));
+		const old = issue('старое', range(0, 0, 0, 2));
+		const changed = new vscode.EventEmitter<readonly string[]>();
+		const availability = new vscode.EventEmitter<boolean>();
+		const reads: { gate: ReturnType<typeof deferred<Issue[] | undefined>>; result: Promise<Issue[]> }[] = [];
+		const store: Pick<StoreClient, 'getIssues' | 'onDidChangeEditor' | 'onAvailability' | 'available'> = {
+			available: true, onDidChangeEditor: changed.event, onAvailability: availability.event,
+			getIssues: filter => {
+				assert.equal(filter?.status, 'current');
+				if (filter?.uri === neighborUri) {
+					return Promise.resolve([{ ...old, location: { uri: neighborUri, range: old.location.range } }]);
+				}
+				assert.equal(filter?.uri, uri);
+				const gate = deferred<Issue[] | undefined>();
+				const result = gate.promise.then(value => {
+					if (!value) { throw new Error('read failed'); }
+					return value;
+				});
+				reads.push({ gate, result });
+				return result;
+			},
+		};
+		const secondOptions = () => [...secondCalls.values()].flat();
+		let index = 0;
+		const takeRead = () => { assert.equal(reads.length, index + 1); return reads[index++]; };
+		const startRead = () => { changed.fire([uri]); return takeRead(); };
+		const finish = async (read: typeof reads[number], value?: Issue[]) => {
+			read.gate.resolve(value);
+			await within(read.result.catch(() => {}));
+		};
+		const edit = () => textChanged.fire({ document: firstDoc, contentChanges: [], reason: undefined });
+		const assertCurrent = (items: readonly vscode.DecorationOptions[]) => {
+			assert.equal(items.length, 1);
+			assert.equal(items[0].range.start.character, 3);
+			assert.equal(items[0].range.end.character, 5);
+			assert.ok((items[0].hoverMessage as vscode.MarkdownString[])[0].value.includes('актуальное'));
+		};
+		try {
+			instance = createInstance(store);
+			await finish(takeRead(), [old]);
+			assert.equal(options().length, 1);
+			assert.equal(secondOptions().length, 1);
+			const neighborDecoration = [...neighborCalls.values()].flat();
+			assert.equal(neighborDecoration.length, 1);
+			const beforeEdit = applicationCount;
+			dirty = true;
+			edit();
+			assert.equal(applicationCount, beforeEdit + 8);
+			assert.equal(options().length, 0);
+			assert.equal(secondOptions().length, 0);
+			edit(); changed.fire([uri]); edit();
+			assert.equal(applicationCount, beforeEdit + 8);
+			assert.deepEqual([...neighborCalls.values()].flat(), neighborDecoration);
+
+			// A read at the same document version must be revoked even while both editors are empty.
+			dirty = false;
+			const interrupted = startRead();
+			dirty = true; edit(); dirty = false;
+			await finish(interrupted, [old]);
+			assert.equal(applicationCount, beforeEdit + 8);
+
+			const rejected = startRead(), late = startRead(), latest = startRead();
+			await finish(rejected);
+			assert.equal(applicationCount, beforeEdit + 8);
+			await finish(latest, [current]);
+			assertCurrent(options()); assertCurrent(secondOptions());
+			const applied = applicationCount;
+			await finish(late, [old]);
+			assert.equal(applicationCount, applied);
+			assertCurrent(options()); assertCurrent(secondOptions());
+			dirty = true; edit();
+			assert.equal(applicationCount, applied + 8);
+			dirty = false;
+
+			// A replaced document with the identical URI and version is not the requested document.
+			const replaced = startRead();
+			const replacement = Object.create(firstDoc) as vscode.TextDocument;
+			Object.defineProperty(first, 'document', { value: replacement });
+			await finish(replaced, [current]);
+			assert.equal(options().length, 0);
+			assertCurrent(secondOptions());
+			await finish(startRead(), [current]);
+			assertCurrent(options()); assertCurrent(secondOptions());
+
+			await finish(startRead(), [{ ...old, sourceKind: 'metadata' }]);
+			assert.equal(options().length, 0);
+			assert.equal(secondOptions().length, 0);
+			const filtered = applicationCount;
+			dirty = true; edit(); dirty = false;
+			assert.equal(applicationCount, filtered);
+
+			const lost = startRead();
+			store.available = false; availability.fire(false);
+			await finish(lost, [old]);
+			assert.equal(options().length, 0);
+			assert.equal(secondOptions().length, 0);
+			store.available = true; availability.fire(true);
+			await finish(takeRead(), [current]);
+			assertCurrent(options()); assertCurrent(secondOptions());
+
+			const disposed = startRead();
+			instance.dispose();
+			const beforeDisposedAnswer = applicationCount;
+			await finish(disposed, [old]);
+			assert.equal(applicationCount, beforeDisposedAnswer);
+		} finally {
+			instance.dispose();
+			for (const read of reads) { read.gate.resolve([]); }
+			await Promise.allSettled(reads.map(read => read.result));
+			changed.dispose();
+			availability.dispose();
+		}
 	});
 	test('T33-06: цвета и форма для четырёх тем, смена темы и освобождение', async () => {
 		assert.ok(await e.store.commit(await e.ticket(), [issue('one', range(0, 0, 0, 2), 'hint')]));

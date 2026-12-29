@@ -73,8 +73,8 @@ export function prepareMetadataPropertiesAdapter(owner: PresentationTarget | und
 			};
 			publish = send;
 			const subscriptions = vscode.Disposable.from(
-				onMetadataPresentationChange((uris, projects) => {
-					if (affectsPropertyDiagnostics(target, uris, projects)) {
+				onMetadataPresentationChange((uris, projects, readyTarget) => {
+					if (affectsPropertyDiagnostics(target, uris, projects, readyTarget)) {
 						send();
 					}
 				}),

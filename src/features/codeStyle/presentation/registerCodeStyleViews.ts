@@ -10,10 +10,13 @@ const groupingKey = '1c-platform-tools.codeStyle.grouping';
 export function registerCodeStyleViews(context: vscode.ExtensionContext): vscode.Disposable[] {
 	const mode = restoreGrouping(context.workspaceState, groupingKey);
 	const service = getCodeStyleService();
-	const provider = new IssuesTreeProvider(service, context.extensionUri, mode);
+	const provider = new IssuesTreeProvider(service, context.extensionUri, mode, false);
 	const view = vscode.window.createTreeView('1c-platform-tools-code-style-issues', { treeDataProvider: provider });
 	provider.setVisible(view.visible);
-	const updateTitle = () => { view.title = `Ошибки (${provider.total})`; };
+	const updateTitle = () => {
+		const title = `Ошибки (${provider.total})`;
+		if (view.title !== title) { view.title = title; }
+	};
 	updateTitle();
 	void vscode.commands.executeCommand('setContext', groupingKey, mode);
 	const select = (grouping: Grouping) => selectGrouping(context.workspaceState, groupingKey, provider, grouping);

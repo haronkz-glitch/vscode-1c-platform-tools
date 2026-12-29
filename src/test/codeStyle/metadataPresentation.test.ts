@@ -5,11 +5,12 @@ import * as path from 'node:path';
 import { mock } from 'node:test';
 import * as vscode from 'vscode';
 import { WorkspaceProjects } from '../../shared/workspaceProjects';
+import { projectsSnapshot } from '../../shared/workspaceProjects';
 import { MetadataLeafTreeItem, MetadataMdGroupTreeItem, MetadataObjectNodeTreeItem, MetadataObjectSectionTreeItem,
 	MetadataTreeDataProvider } from '../../features/metadata/metadataTreeView';
 import { type ThemedIcon } from '../../features/metadata/objectBelonging';
-import { metadataPresentation, MetadataTreePresentation, onMetadataPresentationChange, savedPropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
-import { metadataChildPaletteTarget, metadataPaletteDiagnostics } from '../../features/codeStyle/presentation/metadataPaletteAdapter';
+import { metadataPresentation, MetadataTreePresentation, onMetadataPresentationChange, savedPropertyDiagnostics, type PresentationTarget, type PropertyDiagnostics } from '../../features/codeStyle/presentation/metadataPresentation';
+import { metadataChildPaletteTarget, metadataPaletteDiagnostics, MetadataPaletteAdapter } from '../../features/codeStyle/presentation/metadataPaletteAdapter';
 import { prepareMetadataPropertiesAdapter } from '../../features/codeStyle/presentation/metadataPropertiesAdapter';
 import { getCodeStyleService, registerCodeStyleFeature } from '../../features/codeStyle/registerCodeStyleFeature';
 import type { IssueStore } from '../../features/codeStyle/core/issueStore';
@@ -446,6 +447,205 @@ suite('Code Style: отображение результатов', () => {
 
 	test('дерево, поля и Problems обновляются при сохранении и инвалидации одного модуля', () => verifyMetadataPresentation(true));
 	test('дерево и поля обновляются при сохранении и инвалидации модуля при выключенной публикации', () => verifyMetadataPresentation());
+
+	test('#142: чтения свойств переживают смену проектов и очистку дерева, готовность адресуется исходной цели', async () => {
+		const env = await environment();
+		const context = { ...createMockExtensionContext(env.root, fixturePath('..', '..', '..')),
+			globalStorageUri: vscode.Uri.file(path.join(env.root, 'storage')) };
+		const registration = registerPresentationFixture(context);
+		workspace = mockWorkspace(env.root);
+		const service = getCodeStyleService()!;
+		const { store, rules } = service as unknown as { store: IssueStore; rules: RuleRegistry };
+		projectsSnapshot();
+		const projectOwner = workspace.mock.calls.at(-1)!.this as WorkspaceProjects;
+		const changes = new vscode.EventEmitter<void>();
+		const projectEvents = mock.method(projectOwner, 'onDidChangeProjects', changes.event);
+		const rendered: vscode.TreeItem[] = [];
+		const tree = new MetadataTreePresentation(context, item => rendered.push(tree.decorate(item)));
+		const palette = new PropertyPaletteViewProvider(context.extensionUri);
+		const paletteAdapter = new MetadataPaletteAdapter(palette, 'metadataTree');
+		const ready: PresentationTarget[] = [];
+		const readiness = onMetadataPresentationChange((_uris, _projects, target) => { if (target) { ready.push(target); } });
+		const tabs: { messages: PropertyDiagnostics[]; closed: vscode.EventEmitter<void>;
+			input: vscode.EventEmitter<unknown> }[] = [];
+		const ruleId = 'common-module-type';
+		const key = 'commonModule.server';
+		const settingsRevision = service.getSettings(env.root)!.rules[ruleId].revision;
+		type Slice = ReturnType<IssueStore['metadataSlice']>;
+		type Outcome = 'normal' | 'reject' | 'neutral';
+		type Request = { filter: Parameters<typeof service.metadataSlice>[0]; gate: ReturnType<typeof deferred<Outcome>>;
+			promise: Promise<Slice> };
+		const requests: Request[] = [];
+		let restoreReads: (() => void) | undefined;
+		const finish = async (request: Request, outcome: Outcome = 'normal') => {
+			request.gate.resolve(outcome);
+			if (outcome === 'reject') { await within(assert.rejects(request.promise, /Контрольный отказ/)); }
+			else { await within(request.promise); }
+			await Promise.resolve();
+		};
+		const changedProjects = (nested: string) => {
+			workspace!.mock.restore();
+			workspace = mockWorkspace(env.root, nested);
+			const start = requests.length;
+			changes.fire();
+			return requests.slice(start);
+		};
+		try {
+			store.setRuleRevisions(env.project.key, { [ruleId]: settingsRevision });
+			const objects: MetadataLeafTreeItem[] = [];
+			for (const [i, name] of ['A', 'B'].entries()) {
+				const file = await env.write('CommonModules/' + name + '.xml', '<CommonModule/>');
+				const object = new MetadataLeafTreeItem('main', 'modules', undefined, 'CommonModule', name,
+					path.relative(env.root, file), undefined, env.root, context.extensionUri, undefined, env.dir);
+				const target = object.presentationTarget!;
+				const descriptor = { ...env.target, ...target, sourceKind: 'metadata' as const, objectType: 'CommonModule' };
+				const version = await persistedVersion(target.uri);
+				const issue = { ...env.issue(name, ruleId), ...descriptor, area: 'metadata' as const, category: 'metadata' as const,
+					severity: 'error' as const, location: { ...env.issue().location, uri: target.uri },
+					propertyFindings: [{ propertyKey: key, message: 'Проверка ' + name }] };
+				assert.ok(await store.commit(issuedTicket(store, { ...await env.ticket(i + 1, ruleId),
+					target: descriptor, settingsRevision, sourceVersion: version, ruleDefinitionRevision: rules.revisionOf(ruleId)!,
+					area: issue.area, category: issue.category, severity: issue.severity }), [issue], [key]));
+				objects.push(object);
+				assert.match(String(tree.decorate(object).tooltip), new RegExp(name));
+				const adapter = prepareMetadataPropertiesAdapter(target, file)!;
+				await adapter.read(() => metadataFileVersion(file), content => content);
+				const input = new vscode.EventEmitter<unknown>();
+				const closed = new vscode.EventEmitter<void>();
+				const messages: PropertyDiagnostics[] = [];
+				adapter.attach({ onDidDispose: closed.event, webview: {
+					onDidReceiveMessage: input.event,
+					postMessage: (message: { fields: PropertyDiagnostics }) => { messages.push(message.fields); return Promise.resolve(true); },
+				} } as unknown as vscode.WebviewPanel);
+				input.fire({ type: 'ready' });
+				assert.equal(messages.at(-1)?.[key]?.tooltip, 'Проверка ' + name);
+				messages.length = 0;
+				tabs.push({ input, closed, messages });
+			}
+			const [a, b] = objects;
+			const aTarget = a.presentationTarget!, bTarget = b.presentationTarget!;
+			const paletteVersion = await persistedVersion(aTarget.uri);
+			palette.show('metadataTree', { title: 'A', groups: [], diagnostics: {
+				target: aTarget, version: paletteVersion, fields: savedPropertyDiagnostics(aTarget, paletteVersion),
+			} });
+			const reads = mock.method(service, 'metadataSlice', (filter: Request['filter']): Promise<Slice> => {
+				const gate = deferred<Outcome>();
+				const response = store.metadataSlice({ ...filter, status: 'current' });
+				const promise = gate.promise.then(outcome => {
+					if (outcome === 'reject') { throw new Error('Контрольный отказ чтения свойств'); }
+					return outcome === 'neutral' ? { pairStates: [], target: undefined, issues: [] } : response;
+				});
+				void promise.catch(() => undefined);
+				requests.push({ filter, gate, promise });
+				return promise;
+			});
+			restoreReads = () => reads.mock.restore();
+
+			const batch = changedProjects(path.join(env.root, 'One'));
+			assert.deepEqual(batch.map(request => request.filter.uri), [aTarget.uri, bTarget.uri, aTarget.uri, bTarget.uri]);
+			assert.deepEqual(tabs.map(tab => tab.messages), [[{}], [{}]]);
+			// The property panels and the tree keep independent reads of the same file.
+			for (const request of [...batch].reverse()) { await finish(request); }
+			assert.equal(palette.diagnostics?.fields[key]?.tooltip, 'Проверка A');
+			assert.deepEqual(tabs.map(tab => tab.messages.map(fields => fields[key]?.tooltip)), [[undefined, 'Проверка A'], [undefined, 'Проверка B']]);
+			assert.match(String(tree.decorate(a).tooltip), /A/);
+			assert.match(String(tree.decorate(b).tooltip), /B/);
+			assert.equal(requests.length, 4);
+
+			for (const paletteFirst of [false, true]) {
+				const next = changedProjects(path.join(env.root, paletteFirst ? 'Three' : 'Two'));
+				assert.equal(next.length, 4);
+				for (const tab of tabs) { tab.messages.length = 0; }
+				ready.length = rendered.length = 0;
+				if (paletteFirst) { await finish(next[0]); }
+				tree.clearRenderedItems();
+				const eventsBefore = rendered.length;
+				const readsBefore: number = requests.length;
+				await finish(next[3]);
+				await finish(next[2]);
+				await finish(next[1]);
+				if (!paletteFirst) { await finish(next[0]); }
+				assert.equal(rendered.length, eventsBefore);
+				assert.ok(!ready.includes(bTarget), 'снятый узел без ожидающих свойств не готов');
+				assert.deepEqual(tabs.map(tab => tab.messages.map(fields => fields[key]?.tooltip)), [['Проверка A'], ['Проверка B']]);
+				assert.equal(palette.diagnostics?.fields[key]?.tooltip, 'Проверка A');
+				assert.equal(requests.length, readsBefore);
+				// Reopen before the next independent invalidation.
+				tree.decorate(a);
+				tree.decorate(b);
+			}
+
+			const failure = changedProjects(path.join(env.root, 'Four'));
+			assert.equal(failure.length, 4);
+			await finish(failure[1], 'reject');
+			const before = requests.length;
+			ready.length = rendered.length = 0;
+			await finish(failure[3]);
+			assert.equal(requests.length, before);
+			assert.deepEqual(rendered, []);
+			assert.equal(tree.decorate(b), b);
+			assert.equal(requests.length, before + 1, 'явное чтение повторяет отказавший срез');
+			await finish(requests.at(-1)!);
+			assert.match(String(tree.decorate(b).tooltip), /B/);
+			assert.equal(requests.length, before + 1);
+			await finish(failure[0]);
+			await finish(failure[2]);
+
+			const neutral = changedProjects(path.join(env.root, 'Neutral'));
+			assert.equal(neutral.length, 4);
+			await finish(neutral[0], 'neutral');
+			assert.deepEqual(palette.diagnostics?.fields, {});
+			const beforeNeutral = requests.length;
+			assert.equal(tree.decorate(a), a);
+			assert.equal(requests.length, beforeNeutral, 'успешный нейтральный ответ остаётся в кэше');
+			for (const request of neutral.slice(1)) { await finish(request); }
+			tree.clearRenderedItems();
+			const afterNeutral = requests.length;
+			tree.decorate(a);
+			assert.equal(requests.length, afterNeutral + 1, 'завершённое ожидание свойств снимается при очистке дерева');
+			await finish(requests.at(-1)!);
+			tree.decorate(b);
+
+			const old = changedProjects(path.join(env.root, 'Five'));
+			const current = changedProjects(path.join(env.root, 'Six'));
+			assert.equal(old.length, 4);
+			assert.equal(current.length, 4);
+			await finish(old[1], 'reject');
+			await finish(old[0]);
+			await finish(old[2]);
+			await finish(old[3]);
+			assert.deepEqual(palette.diagnostics?.fields, {});
+			assert.equal(tree.decorate(b), b);
+			const pending = requests.length;
+			for (const request of current) { await finish(request); }
+			assert.equal(palette.diagnostics?.fields[key]?.tooltip, 'Проверка A');
+			assert.match(String(tree.decorate(b).tooltip), /B/);
+			assert.equal(requests.length, pending);
+
+			const formerOwner = changedProjects(path.join(env.root, 'Seven'));
+			const nestedOwner = changedProjects(env.dir);
+			assert.ok(nestedOwner.every(request => request.filter.projectKey === projectKeyOf(env.dir)));
+			for (const request of formerOwner) { await finish(request); }
+			assert.deepEqual(palette.diagnostics?.fields, {});
+			for (const request of nestedOwner) { await finish(request); }
+			assert.equal(tree.decorate(b), b);
+			assert.deepEqual(tabs.map(tab => tab.messages.at(-1)), [{}, {}]);
+		} finally {
+			for (const tab of tabs) { tab.closed.fire(); tab.closed.dispose(); tab.input.dispose(); }
+			readiness.dispose();
+			paletteAdapter.dispose();
+			for (const subscription of context.subscriptions) { subscription.dispose(); }
+			for (const request of requests) { request.gate.resolve('normal'); }
+			await Promise.allSettled(requests.map(request => request.promise));
+			await Promise.resolve();
+			restoreReads?.();
+			projectEvents.mock.restore();
+			changes.dispose();
+			store.removeProject(env.project.key);
+			registration.dispose();
+			await env.cleanup();
+		}
+	});
 
 	test('#87: палитра записывает только применимые правки реквизита в XML', async function () {
 		const jar = process.env.MD_SPARROW_JAR;

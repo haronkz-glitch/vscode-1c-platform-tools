@@ -5,8 +5,8 @@ import { GROUPS, type Grouping } from '../../features/codeStyle/presentation/iss
 import { issuesTreeItem } from '../../features/codeStyle/presentation/issuesTreeItem';
 import { canonicalFileUri } from '../../features/codeStyle/core/identity';
 import { persistedVersion } from '../../features/codeStyle/core/sourceVersion';
-import { issuedTicket, environment, type Environment } from './helpers';
-import { childrenOfKind, descriptor, nextTreeEvent, treeHarness } from './issuesTreeHarness';
+import { issuedTicket, environment, within, type Environment } from './helpers';
+import { asyncTreeHarness, childrenOfKind, descriptor, nextTreeEvent, treeHarness } from './issuesTreeHarness';
 
 suite('Code Style: дерево замечаний', () => {
 	let env: Environment;
@@ -241,5 +241,158 @@ suite('Code Style: дерево замечаний', () => {
 			await new Promise(resolve => setTimeout(resolve, 130));
 			assert.deepEqual(calls, disposeCalls);
 		} finally { dispose(); }
+	});
+
+	test('Store: старый ответ сводки не поглощает новую порцию и не подменяет выданные листья', async () => {
+		await env.store.commit(await env.ticket(), [env.issue('original')]);
+		const tree = asyncTreeHarness(env.store, env.root);
+		const { provider, hold, calls } = tree;
+		try {
+			await within(nextTreeEvent(provider));
+			const group = childrenOfKind(provider, 'group').find(g => g.count)!;
+			const [rule] = childrenOfKind(provider, 'rule', group);
+			const list = nextTreeEvent(provider);
+			provider.getChildren(rule);
+			assert.deepEqual(await within(list), [rule]);
+			const [file] = childrenOfKind(provider, 'file', rule);
+			const leavesRead = hold('leaves:' + file.uri);
+			const issued = provider.getChildren(file);
+			assert.deepEqual(issued, []);
+			await env.store.commit(await env.ticket(2), [env.issue('A')]);
+			const a = hold('summary');
+			provider.getChildren(file);
+			await within(a.started);
+			const count = calls.get('summary');
+			assert.deepEqual(provider.getChildren(file), []);
+			assert.equal(calls.get('summary'), count);
+			await env.store.commit(await env.ticket(3), [env.issue('B')]);
+			await env.store.commit(await env.ticket(4, 'test-b'), [env.issue('extra', 'test-b')]);
+			const b = hold('summary');
+			leavesRead.resolve();
+			a.resolve();
+			await within(b.started); // No external call: the second event has its own deadline.
+			assert.deepEqual(issued, []);
+			assert.deepEqual(provider.getChildren(file), []);
+			const changed = nextTreeEvent(provider);
+			b.resolve();
+			assert.deepEqual(await within(changed), [group]);
+			assert.equal(provider.total, 2);
+			assert.deepEqual(childrenOfKind(provider, 'rule', group).map(r => r.ruleId), ['test-a', 'test-b']);
+			const next = nextTreeEvent(provider);
+			provider.getChildren(file);
+			assert.deepEqual(await within(next), [file]);
+			assert.deepEqual(childrenOfKind(provider, 'issue', file).map(n => n.issue.id), ['B']);
+
+			// Supersede a still-blocked summary, then deliver that older snapshot last.
+			const older = hold('summary');
+			await env.store.commit(await env.ticket(5, 'test-b'), []);
+			provider.getChildren(group);
+			await within(older.started);
+			const newer = hold('summary');
+			await env.store.commit(await env.ticket(6, 'test-b'), [env.issue('restored', 'test-b')]);
+			provider.getChildren(group);
+			await within(newer.started);
+			newer.resolve();
+			await new Promise<void>(resolve => setImmediate(resolve));
+			older.resolve();
+			await new Promise<void>(resolve => setImmediate(resolve));
+			assert.equal(provider.total, 2);
+			assert.deepEqual(childrenOfKind(provider, 'rule', group).map(r => r.ruleId), ['test-a', 'test-b']);
+		} finally { await tree.dispose(); }
+	});
+
+	test('Store: сводка после ошибки, повторное раскрытие и поздний отказ старой ветви', async () => {
+		await env.store.commit(await env.ticket(), [env.issue('current')]);
+		const tree = asyncTreeHarness(env.store, env.root, false);
+		const { provider, hold, calls, availability } = tree;
+		try {
+			availability.fire(true);
+			assert.equal(calls.size, 0);
+			const initial = hold('summary');
+			provider.setVisible(true);
+			await within(initial.started);
+			initial.reject();
+			await new Promise<void>(resolve => setImmediate(resolve));
+			const shown = nextTreeEvent(provider);
+			provider.getChildren();
+			await within(shown);
+			const group = childrenOfKind(provider, 'group').find(g => g.count)!;
+			const [rule] = childrenOfKind(provider, 'rule', group);
+			const old = hold('list');
+			provider.getChildren(rule);
+			provider.collapse(rule);
+			const current = hold('list');
+			provider.getChildren(rule);
+			await within(current.started);
+			old.reject();
+			const changed = nextTreeEvent(provider);
+			current.resolve();
+			assert.deepEqual(await within(changed), [rule]);
+			const [file] = childrenOfKind(provider, 'file', rule);
+			const oldLeaves = hold('leaves:' + file.uri);
+			const discarded = provider.getChildren(file);
+			provider.collapse(file);
+			const fresh = hold('leaves:' + file.uri);
+			const kept = provider.getChildren(file);
+			await within(fresh.started);
+			oldLeaves.reject();
+			const ready = nextTreeEvent(provider);
+			fresh.resolve();
+			assert.deepEqual(await within(ready), [file]);
+			assert.deepEqual(discarded, []);
+			assert.equal(provider.getChildren(file), kept);
+			assert.deepEqual(childrenOfKind(provider, 'issue', file).map(n => n.issue.id), ['current']);
+		} finally { await tree.dispose(); }
+	});
+
+	test('Store: готовые файлы приходят пакетом до медленного соседа, отказ повторяется адресно', async () => {
+		const paths = await Promise.all(['A', 'B', 'C', 'D'].map(name => env.write(name + '.bsl')));
+		const targets = paths.map((p, i) => ({ ...env.target, uri: vscode.Uri.file(p).toString(), targetKey: 'target-' + i }));
+		let seq = 0;
+		const put = async (i: number, id: string) => {
+			const target = targets[i], issue = env.issue(id);
+			const ticket = issuedTicket(env.store, { ...await env.ticket(++seq), target, sourceVersion: await persistedVersion(target.uri) });
+			assert.ok(await env.store.commit(ticket, [{ ...issue, targetKey: target.targetKey, location: { ...issue.location, uri: target.uri } }]));
+		};
+		for (let i = 0; i < targets.length; i++) { await put(i, 'old-' + i); }
+		const tree = asyncTreeHarness(env.store, env.root);
+		const { provider, hold, calls } = tree;
+		try {
+			await within(nextTreeEvent(provider));
+			const group = childrenOfKind(provider, 'group').find(g => g.count)!;
+			const [rule] = childrenOfKind(provider, 'rule', group);
+			const listed = nextTreeEvent(provider);
+			provider.getChildren(rule);
+			await within(listed);
+			const files = childrenOfKind(provider, 'file', rule);
+			assert.equal(files.length, 4);
+			const neighbour = files[3];
+			const seen = nextTreeEvent(provider);
+			const unchanged = provider.getChildren(neighbour);
+			await within(seen);
+			const item = provider.getTreeItem(unchanged[0]);
+			const all = hold('summary');
+			for (let i = 0; i < 3; i++) { await put(i, 'new-' + i); }
+			await within(all.started);
+			const reads = files.slice(0, 3).map(f => hold('file:' + f.uri));
+			all.resolve();
+			await within(Promise.all(reads.map(r => r.started)));
+			const first = nextTreeEvent(provider);
+			reads[1].resolve(); reads[0].resolve();
+			const batch = await within(first);
+			assert.deepEqual(new Set(batch), new Set([files[0], files[1]]));
+			assert.equal(batch?.length, 2);
+			reads[2].reject();
+			await new Promise<void>(resolve => setImmediate(resolve));
+			const last = nextTreeEvent(provider);
+			assert.deepEqual(provider.getChildren(files[2]), []);
+			assert.deepEqual(await within(last), [files[2]]);
+			assert.equal(provider.getChildren(neighbour), unchanged);
+			assert.equal(provider.getTreeItem(unchanged[0]), item);
+			assert.equal(calls.get('list'), 1);
+			assert.equal(calls.get('leaves:' + neighbour.uri), 1);
+			assert.equal(calls.get('file:' + files[0].uri), 1);
+			assert.equal(calls.get('file:' + files[2].uri), 2);
+		} finally { await tree.dispose(); }
 	});
 });

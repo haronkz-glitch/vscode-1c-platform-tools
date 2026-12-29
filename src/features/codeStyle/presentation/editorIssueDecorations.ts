@@ -8,6 +8,9 @@ import type { RuleDefinition } from '../contracts/rule';
 import { classificationLabel, ruleTooltip } from './rulePresentation';
 
 type Decorations = Record<Severity, vscode.DecorationOptions[]>;
+type EditorState = { request?: number; empty: boolean };
+type DecorationStore = Pick<IssueStore, 'onDidChangeEditor' | 'getIssues'> |
+	Pick<StoreClient, 'onDidChangeEditor' | 'getIssues' | 'onAvailability' | 'available'>;
 
 function bslUri(document: vscode.TextDocument): string | undefined {
 	const { uri } = document;
@@ -56,24 +59,24 @@ export class CodeStyleEditorIssueDecorations implements vscode.Disposable {
 		information: decorationType('editorInfo.foreground'),
 		hint: decorationType(this.hintColor),
 	};
-	private readonly pending = new WeakMap<vscode.TextEditor, Promise<readonly Issue[]>>();
+	private readonly states = new WeakMap<vscode.TextEditor, EditorState>();
+	private request = 0;
 	private disposed = false;
 	private readonly subscriptions: vscode.Disposable;
 
-	constructor(private readonly store: Pick<IssueStore, 'onDidChangeEditor' | 'getIssues'> | StoreClient, private readonly getRule: (id: string) => RuleDefinition | undefined) {
+	constructor(private readonly store: DecorationStore, private readonly getRule: (id: string) => RuleDefinition | undefined) {
 		this.subscriptions = vscode.Disposable.from(
-			...('onAvailability' in store ? [store.onAvailability(ready => {
-				if (ready) { this.refresh(vscode.window.visibleTextEditors); }
-				else { for (const editor of vscode.window.visibleTextEditors) { this.pending.delete(editor); this.apply(editor); } }
-			})] : []),
-			store.onDidChangeEditor(uris => this.refresh(vscode.window.visibleTextEditors, new Set(uris))),
+			...('onAvailability' in store ? [store.onAvailability(() => this.refresh(vscode.window.visibleTextEditors))] : []),
+			store.onDidChangeEditor(uris => this.refresh(vscode.window.visibleTextEditors, uris)),
 			vscode.window.onDidChangeVisibleTextEditors(editors => this.refresh(editors)),
 			vscode.workspace.onDidChangeTextDocument(({ document }) => {
 				if (!document.isDirty) { return; }
 				const uri = bslUri(document);
 				if (!uri) { return; }
 				for (const editor of vscode.window.visibleTextEditors) {
-					if (bslUri(editor.document) === uri) { this.apply(editor); }
+					const state = this.states.get(editor);
+					if (state?.empty && state.request === undefined) { continue; }
+					if (editor.document === document || bslUri(editor.document) === uri) { this.apply(editor); }
 				}
 			}),
 			vscode.window.onDidChangeActiveColorTheme(({ kind }) => {
@@ -88,27 +91,48 @@ export class CodeStyleEditorIssueDecorations implements vscode.Disposable {
 		this.refresh(vscode.window.visibleTextEditors);
 	}
 
-	private refresh(editors: readonly vscode.TextEditor[], affected?: ReadonlySet<string>): void {
+	private state(editor: vscode.TextEditor): EditorState {
+		let state = this.states.get(editor);
+		if (!state) {
+			state = { empty: false };
+			this.states.set(editor, state);
+		}
+		return state;
+	}
+
+	private get available(): boolean { return !('available' in this.store) || this.store.available; }
+
+	private refresh(editors: readonly vscode.TextEditor[], uris?: readonly string[]): void {
+		if (!editors.length || this.disposed) { return; }
+		const affected = uris && new Set(uris);
 		const issuesByUri = createCache((uri: string) => this.store.getIssues({ uri, status: 'current' }));
 		const decorationsByDocument = createCache<vscode.TextDocument, Decorations>();
+		const hint = this.types.hint;
 		for (const editor of editors) {
 			const { document } = editor;
+			const clear = document.isDirty || !this.available;
+			const state = this.states.get(editor);
+			if (clear && state?.empty && state.request === undefined) { continue; }
 			const uri = bslUri(document);
 			if (!uri || (affected && !affected.has(uri))) { continue; }
-			if (document.isDirty) {
+			if (clear) {
 				this.apply(editor);
 				continue;
 			}
 			const issues = issuesByUri.getOrCompute(uri);
 			if (issues instanceof Promise) {
+				const pending = state ?? this.state(editor);
 				const version = document.version;
-				this.pending.set(editor, issues);
+				const request = pending.request = ++this.request;
 				void issues.then(value => {
-					if (!this.disposed && !document.isDirty && document.version === version && this.pending.get(editor) === issues &&
+					if (pending.request !== request) { return; }
+					pending.request = undefined;
+					if (!this.disposed && this.available && hint === this.types.hint &&
+						editor.document === document && !document.isDirty && document.version === version &&
 						vscode.window.visibleTextEditors.includes(editor)) {
 						this.apply(editor, decorationsByDocument.getOrCompute(document, () => this.buildDecorations(document, value)));
 					}
-				}, () => {});
+				}, () => { if (pending.request === request) { pending.request = undefined; } });
 				continue;
 			}
 			const decorations = decorationsByDocument.getOrCompute(document, () => this.buildDecorations(document, issues));
@@ -139,7 +163,16 @@ export class CodeStyleEditorIssueDecorations implements vscode.Disposable {
 	}
 
 	private apply(editor: vscode.TextEditor, decorations?: Decorations): void {
-		for (const severity of SEVERITIES) { editor.setDecorations(this.types[severity], decorations?.[severity] ?? []); }
+		const state = this.state(editor);
+		state.request = undefined;
+		if (!decorations && state.empty) { return; }
+		let empty = true;
+		for (const severity of SEVERITIES) {
+			const values = decorations?.[severity] ?? [];
+			if (values.length) { empty = false; }
+			if (!state.empty || values.length) { editor.setDecorations(this.types[severity], values); }
+		}
+		state.empty = empty;
 	}
 
 	dispose(): void {

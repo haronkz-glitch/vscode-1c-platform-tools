@@ -58,6 +58,11 @@ export class IssueTreeRuleFiles {
 		this.children.sort(childOrder);
 	}
 
+	owns(node: RuleChild): boolean {
+		return node.kind === 'file' ? this.files.get(node.id) === node :
+			this.objects.get(node.id) === node && objectDisplayNode(node) === node;
+	}
+
 	createFile(file: IssueTreeFileSummary, metadata?: IssueFileMetadata): FileNode {
 		return { ...file, kind: 'file', id: fileId(file), rule: this.rule, metadata };
 	}

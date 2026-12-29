@@ -67,14 +67,24 @@ export function metadataPresentationTarget(projectRoot: string, uri: vscode.Uri 
 }
 
 const ready = new vscode.EventEmitter<PresentationTarget>();
-let cache = new WeakMap<PresentationTarget, { value: MetadataPresentation }>();
+interface SliceEntry {
+	value: MetadataPresentation;
+	/** Undefined after completion; true while a property view is waiting. */
+	waitingForProperties?: boolean;
+}
+type PresentationRead = MetadataPresentation | SliceEntry;
+let cache = new WeakMap<PresentationTarget, SliceEntry>();
 const visible = new Map<string, Set<WeakRef<PresentationTarget>>>();
-function invalidate(uri: string, projects?: readonly string[]) {
+let lastProjects: WeakRef<ReturnType<typeof projectsSnapshot>> | undefined;
+
+function reset() { cache = new WeakMap(); visible.clear(); }
+function invalidate(uri: string, projects?: readonly string[], keepPropertyReads = false) {
 	const targets = visible.get(uri);
 	if (!targets) { return; }
 	for (const ref of targets) {
 		const target = ref.deref();
 		if (target && projects && !projects.includes(currentMetadataPresentationTarget(target).projectKey)) { continue; }
+		if (target && keepPropertyReads && cache.get(target)?.waitingForProperties) { continue; }
 		if (target) { cache.delete(target); }
 		targets.delete(ref);
 	}
@@ -86,7 +96,7 @@ let owner: WeakRef<Service> | undefined;
 function track(service: Service) {
 	if (owner?.deref() === service) { return; }
 	owner = new WeakRef(service);
-	const reset = () => { cache = new WeakMap(); visible.clear(); };
+	lastProjects = undefined;
 	reset();
 	service.onDidChangeIssues(event => {
 		for (const uri of event.uris) { invalidate(uri, event.projectKeys); }
@@ -95,12 +105,15 @@ function track(service: Service) {
 	service.onStoreAvailability?.(reset);
 }
 
-export function metadataPresentation(target: PresentationTarget): MetadataPresentation {
+function readMetadataPresentation(target: PresentationTarget, properties = false): PresentationRead {
 	const service = getCodeStyleService();
 	if (!service || !service.storeAvailable || target.objectType && !service.mayCheckMetadataObject(target.objectType)) { return neutral; }
 	track(service);
 	const existing = cache.get(target);
-	if (existing) { return existing.value; }
+	if (existing) {
+		if (properties && existing.waitingForProperties !== undefined) { existing.waitingForProperties = true; }
+		return existing;
+	}
 	const current = currentMetadataPresentationTarget(target);
 	const result = service.metadataSlice(current);
 	const render = ({ pairStates, issues, target: descriptor }: Awaited<typeof result>) => {
@@ -111,44 +124,74 @@ export function metadataPresentation(target: PresentationTarget): MetadataPresen
 		return { ...status, showSuccessBadge: rules.some(rule => rule.showSuccessBadge) };
 	};
 	if (!(result instanceof Promise)) { return render(result); }
-	const entry = { value: neutral };
+	const entry: SliceEntry = { value: neutral, waitingForProperties: properties };
 	cache.set(target, entry);
 	let targets = visible.get(target.uri);
 	if (!targets) { visible.set(target.uri, targets = new Set()); }
-	targets.add(new WeakRef(target));
+	const ref = new WeakRef(target);
+	targets.add(ref);
+	const forget = () => {
+		if (cache.get(target) !== entry) { return; }
+		cache.delete(target);
+		targets.delete(ref);
+		if (!targets.size && visible.get(target.uri) === targets) { visible.delete(target.uri); }
+	};
 	void result.then(value => {
-		if (cache.get(target) !== entry || getCodeStyleService() !== service ||
-			currentMetadataPresentationTarget(target).targetKey !== current.targetKey) { return; }
+		if (cache.get(target) !== entry) { return; }
+		if (getCodeStyleService() !== service || !service.storeAvailable ||
+			currentMetadataPresentationTarget(target).targetKey !== current.targetKey) {
+			forget();
+			return;
+		}
 		entry.value = render(value);
+		entry.waitingForProperties = undefined;
 		ready.fire(target);
 	}).catch(error => {
-		if (cache.get(target) === entry) { cache.delete(target); }
+		forget();
 		logger.warn(`Не удалось получить результат Code Style: ${String(error)}`);
 	});
-	return neutral;
+	return entry;
+}
+
+function presentationValue(read: PresentationRead): MetadataPresentation {
+	return 'value' in read ? read.value : read;
+}
+
+export function metadataPresentation(target: PresentationTarget): MetadataPresentation {
+	return presentationValue(readMetadataPresentation(target));
 }
 
 /** A webview may still show an earlier save while its file watcher is re-reading the DTO. */
 export function savedPropertyDiagnostics(target: PresentationTarget, displayedVersion?: string): PropertyDiagnostics {
-	const result = metadataPresentation(target);
+	const result = presentationValue(readMetadataPresentation(target, true));
 	return displayedVersion && result.sourceVersion === displayedVersion ? result.fields : {};
 }
 
-export function affectsPropertyDiagnostics(target: PresentationTarget, uris?: ReadonlySet<string>, projects?: readonly string[]): boolean {
-	return !uris || (uris.has(target.uri) && projects?.includes(currentMetadataPresentationTarget(target).projectKey) === true);
+export function affectsPropertyDiagnostics(target: PresentationTarget, uris?: ReadonlySet<string>, projects?: readonly string[],
+	readyTarget?: PresentationTarget): boolean {
+	return (!readyTarget || readyTarget === target) &&
+		(!uris || (uris.has(target.uri) && projects?.includes(currentMetadataPresentationTarget(target).projectKey) === true));
 }
 
-export function onMetadataPresentationChange(listener: (uris?: ReadonlySet<string>, projects?: readonly string[]) => void): vscode.Disposable {
+export function onMetadataPresentationChange(listener: (uris?: ReadonlySet<string>, projects?: readonly string[],
+	readyTarget?: PresentationTarget) => void): vscode.Disposable {
 	const service = getCodeStyleService();
 	if (!service) { return new vscode.Disposable(() => undefined); }
 	track(service);
-	const reset = () => listener();
+	const notify = () => listener();
 	return vscode.Disposable.from(
-		ready.event(target => listener(new Set([target.uri]), [currentMetadataPresentationTarget(target).projectKey])),
-		...(service.onStoreAvailability ? [service.onStoreAvailability(reset)] : []),
+		ready.event(target => listener(new Set([target.uri]), [currentMetadataPresentationTarget(target).projectKey], target)),
+		...(service.onStoreAvailability ? [service.onStoreAvailability(notify)] : []),
 		service.onDidChangeIssues(event => listener(new Set(event.uris), event.projectKeys)),
-		service.onDidChangeRules(reset),
-		onDidChangeProjects(() => { cache = new WeakMap(); visible.clear(); listener(); }),
+		service.onDidChangeRules(notify),
+		onDidChangeProjects(() => {
+			const snapshot = projectsSnapshot();
+			if (lastProjects?.deref() !== snapshot) {
+				lastProjects = new WeakRef(snapshot);
+				reset();
+			}
+			listener();
+		}),
 	);
 }
 
@@ -157,15 +200,16 @@ type TreeItem = MetadataLeafTreeItem | MetadataObjectNodeTreeItem | MetadataObje
 export class MetadataTreePresentation {
 	private readonly icons: MetadataBadgeCache;
 	private readonly rendered = new Map<string, Set<TreeItem>>();
-	private readonly cache = createWeakCache(metadataPresentation);
+	private cache = new WeakMap<PresentationTarget, PresentationRead>();
 
 	constructor(context: vscode.ExtensionContext, refresh: (item: TreeItem) => void) {
 		this.icons = new MetadataBadgeCache(context.globalStorageUri);
-		context.subscriptions.push(onMetadataPresentationChange((uris, projects) => {
+		context.subscriptions.push(onMetadataPresentationChange((uris, projects, readyTarget) => {
 			for (const uri of uris ?? this.rendered.keys()) {
 				for (const item of this.rendered.get(uri) ?? []) {
 					const target = ('owner' in item ? item.owner : item).presentationTarget;
-					if (target && (!projects || projects.includes(currentMetadataPresentationTarget(target).projectKey))) {
+					if (target && (!readyTarget || readyTarget === target) &&
+						(!projects || projects.includes(currentMetadataPresentationTarget(target).projectKey))) {
 						this.cache.delete(target);
 						refresh(item);
 					}
@@ -175,9 +219,9 @@ export class MetadataTreePresentation {
 	}
 
 	clearRenderedItems(): void {
-		for (const uri of this.rendered.keys()) { invalidate(uri); }
+		for (const uri of this.rendered.keys()) { invalidate(uri, undefined, true); }
 		this.rendered.clear();
-		this.cache.clear();
+		this.cache = new WeakMap();
 	}
 
 	decorate(item: TreeItem): vscode.TreeItem {
@@ -193,7 +237,12 @@ export class MetadataTreePresentation {
 			this.rendered.set(target.uri, items);
 		}
 		items.add(item);
-		const status = this.cache.getOrCompute(target);
+		let read = this.cache.get(target);
+		if (!read || ('value' in read && cache.get(target) !== read)) {
+			read = readMetadataPresentation(target);
+			this.cache.set(target, read);
+		}
+		const status = presentationValue(read);
 		let diagnostic: Pick<MetadataPresentation, 'state' | 'tooltip'> = status;
 		if ('sectionKind' in item) {
 			diagnostic = subtreeStatus(status, item.sectionKind);
