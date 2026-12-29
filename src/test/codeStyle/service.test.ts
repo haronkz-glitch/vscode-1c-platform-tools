@@ -1,5 +1,7 @@
 import * as assert from 'node:assert';
+import { mock } from 'node:test';
 import * as vscode from 'vscode';
+import { WorkspaceProjects } from '../../shared/workspaceProjects';
 import { CodeStyleService } from '../../features/codeStyle/service';
 import { registerCodeStyleFeature, getCodeStyleService } from '../../features/codeStyle/registerCodeStyleFeature';
 import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
@@ -110,33 +112,37 @@ suite('Code Style: сервис', () => {
 		assert.strictEqual((await service.dispatch('missing', {}, e.root)).error?.code, 'unknownAction');
 	});
 	test('Ссылки пользовательских правил сериализуются и возвращаются независимыми копиями', async () => {
-		open();
-		const references = [
-			{ title: 'Стандарт', url: 'https://example.com/standard', points: ['1', '3.2'] },
-			{ title: 'Описание', url: 'http://example.com/guide' },
-		];
-		service.addUserRules([rule('with-links', { references }), rule('without-links'), rule('empty-links', { references: [] })]);
-		const descriptors = service.listRules();
-		for (const item of descriptors) {
-			assert.strictEqual('documentation' in item || 'changes' in item, false);
-		}
-		const getDescriptor = (id: string): RuleDescriptor => descriptors.find(descriptor => descriptor.id === id)!;
-		const descriptor = getDescriptor('with-links');
-		assert.deepStrictEqual(descriptor.references, references);
-		assert.strictEqual(Object.hasOwn(getDescriptor('without-links'), 'references'), false);
-		assert.deepStrictEqual(getDescriptor('empty-links').references, []);
-		assert.deepStrictEqual(JSON.parse(JSON.stringify(descriptors)), descriptors);
-		Object.assign(descriptor, { description: 'Изменённое описание' });
-		Object.assign(descriptor.references![0], { title: 'Изменённое название' });
-		(descriptor.references![0].points as string[]).push('4');
-		(descriptor.references as typeof references).pop();
-		const current = service.listRules().find(item => item.id === descriptor.id)!;
-		assert.strictEqual(current.description, rule().description);
-		assert.deepStrictEqual(current.references, references);
-		assert.deepStrictEqual(current.references![0], { title: 'Стандарт', url: 'https://example.com/standard', points: ['1', '3.2'] });
-		assert.strictEqual(current.references!.length, 2);
-		await service.updateUserRule(rule('with-links', { references: [references[1]] }));
-		assert.deepStrictEqual(service.listRules().find(item => item.id === descriptor.id)?.references, [references[1]]);
+		// Обновление дескриптора не зависит от проектов, найденных в открытом окне.
+		const workspace = mock.method(WorkspaceProjects.prototype, 'snapshotNow', () => ({ complete: true, projects: [], candidates: [] }));
+		try {
+			open();
+			const references = [
+				{ title: 'Стандарт', url: 'https://example.com/standard', points: ['1', '3.2'] },
+				{ title: 'Описание', url: 'http://example.com/guide' },
+			];
+			service.addUserRules([rule('with-links', { references }), rule('without-links'), rule('empty-links', { references: [] })]);
+			const descriptors = service.listRules();
+			for (const item of descriptors) {
+				assert.strictEqual('documentation' in item || 'changes' in item, false);
+			}
+			const getDescriptor = (id: string): RuleDescriptor => descriptors.find(descriptor => descriptor.id === id)!;
+			const descriptor = getDescriptor('with-links');
+			assert.deepStrictEqual(descriptor.references, references);
+			assert.strictEqual(Object.hasOwn(getDescriptor('without-links'), 'references'), false);
+			assert.deepStrictEqual(getDescriptor('empty-links').references, []);
+			assert.deepStrictEqual(JSON.parse(JSON.stringify(descriptors)), descriptors);
+			Object.assign(descriptor, { description: 'Изменённое описание' });
+			Object.assign(descriptor.references![0], { title: 'Изменённое название' });
+			(descriptor.references![0].points as string[]).push('4');
+			(descriptor.references as typeof references).pop();
+			const current = service.listRules().find(item => item.id === descriptor.id)!;
+			assert.strictEqual(current.description, rule().description);
+			assert.deepStrictEqual(current.references, references);
+			assert.deepStrictEqual(current.references![0], { title: 'Стандарт', url: 'https://example.com/standard', points: ['1', '3.2'] });
+			assert.strictEqual(current.references!.length, 2);
+			await service.updateUserRule(rule('with-links', { references: [references[1]] }));
+			assert.deepStrictEqual(service.listRules().find(item => item.id === descriptor.id)?.references, [references[1]]);
+		} finally { workspace.mock.restore(); }
 	});
 	test('Дескриптор возвращает объявленные параметры по порядку и копирует варианты перечисления', () => {
 		open();
