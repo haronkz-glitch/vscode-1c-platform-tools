@@ -79,6 +79,15 @@ export class InputIndex {
 	changed?: (uri: string) => void;
 
 	update(id: string, skip: boolean, before?: Basis, after?: Basis): void {
+		if (before && after && before.uris === after.uris &&
+			before.ticket.dependencies === after.ticket.dependencies &&
+			before.ticket.projectKey === after.ticket.projectKey &&
+			before.ticket.sourceVersion === after.ticket.sourceVersion &&
+			before.stale === after.stale && before.observed === after.observed &&
+			before.confirmed === after.confirmed && before.superseded === after.superseded) {
+			return;
+		}
+
 		const reverse = skip ? this.skippedByUri : this.byUri;
 		for (const uri of before?.uris.indexed ?? []) {
 			if (!after?.uris.indexed.has(uri)) {

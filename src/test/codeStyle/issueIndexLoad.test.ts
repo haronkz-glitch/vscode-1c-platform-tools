@@ -133,7 +133,9 @@ suite('Code Style: нагрузка индекса', () => {
 		try {
 			const { store, project } = e, base = await e.ticket();
 			const pairs = store['results']['pairs'], issueIndex = store['results']['issueIndex'];
-			const { inputs } = store['freshness'];
+			const freshness = store['freshness'], { inputs } = freshness;
+			const target = identity.canonicalFileUri(e.target.uri);
+			const dependency = identity.canonicalFileUri(projects.fileUri(await e.write('Shared.xml')));
 			let copies = 0;
 			const propertyFindings = new Proxy([{ propertyKey: 'title', message: 'Title' }], {
 				get(rows, key, receiver) {
@@ -142,48 +144,85 @@ suite('Code Style: нагрузка индекса', () => {
 				},
 			});
 			const first = { ...e.issue('A'), propertyFindings }, second = { ...e.issue('B'), severity: 'hint' as const };
-			const ticket = (sequence: number) => (withFacts({ ...base, sequence, runId: 'run-' + sequence }));
+			const ticket = (sequence: number, version = 'target-v1') => withFacts({
+				...base, sequence, runId: 'run-' + sequence, project: IssueStore.projectSnapshot(project),
+				sourceVersion: version, dependencies: [{ uri: dependency, version: 'shared-v1', generation: 0 }],
+			});
 			const id = IssueStore.pairId(project.key, base.ruleId, base.target.targetKey);
-			const changes: string[] = [];
+			const changes: string[] = [], versions: string[] = [];
 			store.onDidChange(change => changes.push(change.reason));
-			const add = mock.method(issueIndex, 'add');
-			const write = async (sequence: number, issues: diagnostics.Issue[]) => {
-				assert.ok(await store.commit(ticket(sequence), issues));
+			store.observeVersions(uri => versions.push(uri));
+			const events = (reasons: string[], uris: string[]) => {
+				assert.deepEqual(changes.splice(0), reasons);
+				assert.deepEqual(versions.splice(0).sort(), uris.sort());
 			};
-			await write(1, [first, second]);
+			const add = mock.method(issueIndex, 'add');
+			const write = async (sequence: number, issues: diagnostics.Issue[] | 'skipped',
+				reasons: string[], uris: string[], version = 'target-v1') => {
+				const next = ticket(sequence, version), skip = issues === 'skipped';
+				assert.ok(await (skip ? store.deactivatePair(next) : store.commit(next, issues)));
+				events(reasons, uris);
+				assert.equal(pairs.get(id)!.status, skip ? 'skipped' : 'completed');
+				assert.deepEqual(freshness.forUri(dependency).map(([key]) => key), [id]);
+				assert.deepEqual(freshness.forUri(dependency, true).map(([key]) => key), skip ? [id] : []);
+				assert.equal(store.knownSourceVersion(target), version);
+				assert.equal(store.knownSourceVersion(dependency), 'shared-v1');
+				const basis = freshness.get(id, skip)!;
+				assert.equal(basis.ticket.project, next.project);
+				assert.equal(basis.lastSequence, sequence);
+				assert.deepEqual([basis.stale, basis.observed, basis.confirmed], [false, true, true]);
+				return basis;
+			};
+			await write(1, [first, second], ['commit'], [target, dependency, target, dependency]);
 			assert.equal(add.mock.callCount(), 1);
 			assert.equal(copies, 1);
 			const sections = issueIndex['byPair'].get(id)!;
 			const original = [...sections.values()].map(part => part.issues);
-			const byUri = inputs['byUri'].get(identity.canonicalFileUri(e.target.uri))!;
+			const byUri = inputs['byUri'].get(target)!;
 			const attached = mock.method(byUri, 'add'), detached = mock.method(byUri, 'delete');
-			const repeat = async (sequence: number, issues: diagnostics.Issue[]) => {
+			const repeat = async (sequence: number, issues: diagnostics.Issue[] | 'skipped') => {
+				const skip = issues === 'skipped';
+				const previous = freshness.get(id, skip)!;
+				const { order, uris, ticket: { project: snapshot, dependencies } } = previous;
 				const saved = pairs.get(id)!.issues;
 				add.mock.resetCalls();
-				changes.length = 0;
-				await write(sequence, issues);
+				const current = await write(sequence, issues, [], []);
+				assert.notEqual(current, previous);
+				assert.notEqual(current.ticket.project, snapshot);
+				assert.equal(previous.ticket.project, snapshot);
+				assert.equal(current.uris, uris);
+				assert.equal(current.ticket.dependencies, dependencies);
+				assert.ok(current.order > order);
 				assert.equal(pairs.get(id)!.issues, saved);
 				assert.equal(add.mock.callCount(), 0);
-				assert.deepEqual(changes, []);
 				assert.ok(!await store.commit(ticket(sequence - 1), [e.issue('late')]));
+				events([], []);
+				assert.equal(freshness.get(id, skip), current);
+				assert.equal(pairs.get(id)!.issues, saved);
 			};
 			copies = 0;
 			await repeat(2, [first, second]);
 			assert.equal(copies, 0);
 			assert.equal(issueIndex['byPair'].get(id), sections);
-			await write(3, [{ ...first, message: 'changed' }, second]);
+			await write(3, [{ ...first, message: 'changed' }, second], ['commit'], []);
 			const updated = [...issueIndex['byPair'].get(id)!.values()];
 			assert.equal(updated.filter(part => original.includes(part.issues)).length, 1);
-			await write(4, []);
+			await write(4, [], ['commit'], []);
 			await repeat(5, []);
 			assert.equal(attached.mock.callCount(), 0);
 			assert.equal(detached.mock.callCount(), 0);
-			assert.ok(await store.deactivatePair(ticket(6)));
-			changes.length = 0;
-			assert.ok(await store.deactivatePair(ticket(7)));
-			assert.deepEqual(changes, []);
-			assert.ok(!await store.commit(ticket(6), [first]));
+			await write(6, 'skipped', ['invalidate'], [target, dependency]);
+			const retained = freshness.get(id)!;
+			assert.deepEqual([retained.stale, retained.observed, retained.confirmed], [true, false, false]);
+			await repeat(7, 'skipped');
+			const { uris, ticket: { dependencies, projectKey }, superseded } = freshness.get(id, true)!;
+			const changed = await write(8, 'skipped', [], [target], 'target-v2');
+			assert.equal(changed.uris, uris);
+			assert.equal(changed.ticket.dependencies, dependencies);
+			assert.equal(changed.ticket.projectKey, projectKey);
+			assert.equal(changed.superseded, superseded);
 			store.removeRule(base.ruleId, true);
+			events(['remove'], [target, dependency, target, dependency, target, dependency]);
 			assert.equal(issueIndex['byPair'].size, 0);
 			assert.equal(inputs['byUri'].size, 0);
 			assert.equal(inputs['skippedByUri'].size, 0);
