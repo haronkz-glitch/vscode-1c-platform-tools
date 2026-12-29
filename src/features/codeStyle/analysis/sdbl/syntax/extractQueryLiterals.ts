@@ -21,8 +21,8 @@ interface SourceSpan {
 }
 
 const tokenChunkSize = 4096;
-const leadingTrivia = /^(?:\s+|\/\/[^\n]*)*/u;
-const queryStart = /^(?:выбрать|select|уничтожить|drop)(?![\p{L}\p{M}\p{N}_])/iu;
+const queryStart = /^["|]\s*(?:выбрать|select|уничтожить|drop)(?![\p{L}\p{M}\p{N}_])/iu;
+const triviaFragment = /^["|]\s*(?:\/\/|"?$)/u;
 const stringTransforms = new Set([
 	'стрзаменить', 'strreplace', 'стршаблон', 'strtemplate',
 	'стрзаменитьпорегулярномувыражению', 'strreplacebyregularexpression',
@@ -100,6 +100,11 @@ function sourcePosition(spans: readonly SourceSpan[], offset: number, after: boo
 
 function decodeLiteral(tokens: readonly BslToken[], first: number, last: number, lines: readonly string[],
 	checkCancellation: () => void): QueryLiteral | undefined {
+	for (let index = first; !queryStart.test(tokens[index].text); index++) {
+		if (index === last || !triviaFragment.test(tokens[index].text)) { return undefined; }
+		checkCancellation();
+	}
+
 	const parts: string[] = [];
 	const spans: SourceSpan[] = [];
 	let length = 0;
@@ -137,7 +142,6 @@ function decodeLiteral(tokens: readonly BslToken[], first: number, last: number,
 	}
 
 	const text = parts.join('');
-	if (!queryStart.test(text.replace(leadingTrivia, ''))) { return undefined; }
 	const range = { start: tokens[first].range.start, end: tokens[last].range.end };
 	return {
 		text, range,

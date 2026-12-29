@@ -145,13 +145,14 @@ class SelectResolver {
 		for (const source of implicit?.sources.length ? implicit.sources : branch.sources) {
 			await this.source(source, sources, pendingJoins, bindings, dependencies, outer ?? inherited, [], !branch.sources.length, branch);
 		}
-		const visible = { sources, outer, inherited, branch, uncertainSources: implicit?.uncertain };
+		const accesses = sources.map(source => source.access);
+		const visible = { sources, accesses, outer, inherited, branch, uncertainSources: implicit?.uncertain };
 		const joins: QueryScope['joins'][number][] = [];
 		for (const { join, start, middle, end } of pendingJoins) {
 			joins.push({
 				join,
-				...await this.condition(join.condition, { ...visible, section: 'join', join, sources: sources.slice(start, end), branchSources: sources },
-					bindings, dependencies),
+				...await this.condition(join.condition, { ...visible, section: 'join', join,
+					sources: sources.slice(start, end), accesses: undefined, branchSources: sources }, bindings, dependencies),
 				...(this.metadata && { leftSourceIds: sources.slice(start, middle).map(source => source.access.id),
 					rightSourceIds: sources.slice(middle, end).map(source => source.access.id) }),
 			});
@@ -178,7 +179,7 @@ class SelectResolver {
 		dependencies.push(...await this.additionalClauses(branch.additionalClauses, visible, projection, bindings));
 		const { fields, memberships, uncertainOuter } = bindings;
 		const otherFieldUses = this.facts.has('conditions') ? fields.slice(otherFieldStart).filter(field => field.kind !== 'unknown') : undefined;
-		const scope = { branch, sources: sources.map(source => source.access), joins, where, projection, fields, memberships,
+		const scope = { branch, sources: accesses, joins, where, projection, fields, memberships,
 			...(otherFieldUses && { otherFieldUses }) };
 		this.scopes.splice(scopeIndex, 0, scope);
 		this.scopeByBranch?.set(branch, scope);
@@ -289,7 +290,8 @@ class SelectResolver {
 		const names: QueryIdentifier[] = [];
 		const details: QueryColumnDetail[] = [];
 		const aliases = queryProjectionAliases(branch, this.checkCancellation);
-		const assigned = new Set(aliases.assigned);
+		let assigned: Set<string> | undefined;
+		let nextSuffix: Map<string, number> | undefined;
 		const select = { ...visible, section: 'select' } as const;
 		const batches = new Map<QueryName, { first: QueryTypeInput; inputs: QueryTypeInput[] }>();
 		if (metadata?.prepareTypes) {
@@ -313,21 +315,29 @@ class SelectResolver {
 		let unknownNames = false;
 		const addName = (name: QueryIdentifier, alias: boolean, expanded: boolean, type?: QueryColumnDetail['type'], nameEn?: string,
 			origin?: QueryColumnOrigin) => {
+			const key = normalize(name);
 			if (alias) {
-				const key = normalize(name);
 				if (aliases.repeated.has(key)) {
 					complete = false;
 					return name;
 				}
 			} else {
-				const original = name.text;
-				let suffix = 0;
-				while (assigned.has(normalize(name))) {
-					this.checkCancellation();
-					name = { ...name, text: original + ++suffix };
+				assigned ??= new Set(aliases.assigned);
+				if (!assigned.has(key)) {
+					assigned.add(key);
+				} else {
+					for (let suffix = nextSuffix?.get(key) ?? 1; ; suffix++) {
+						this.checkCancellation();
+						const text = name.text + suffix;
+						const candidate = text.toLowerCase();
+						if (assigned.has(candidate)) { continue; }
+						assigned.add(candidate);
+						name = { ...name, text };
+						nameEn = undefined;
+						if (suffix > 1) { (nextSuffix ??= new Map()).set(key, suffix + 1); }
+						break;
+					}
 				}
-				assigned.add(normalize(name));
-				if (suffix) { nameEn = undefined; }
 			}
 			names.push(name);
 			details.push({ name: name.text, ...(nameEn && nameEn !== name.text && { nameEn }),
@@ -669,7 +679,8 @@ class SelectResolver {
 					const value = await this.metadata?.columns.read(detail);
 					await this.values?.projectionAlias(name, visible, value?.valueType ?? unknownQueryType, value?.origins ?? []);
 				}
-				const item = projection.items.find(item => item.name?.text === detail.name);
+				const item = detail.position !== undefined ? projection.items[detail.position]
+					: projection.items.find(item => item.name?.text === detail.name);
 				if (item?.expandedField) {
 					bindings.fields.push({ kind: 'direct', field: name, ...item.expandedField, name: name.segments[0] });
 					return [item.expandedField.sourceId];

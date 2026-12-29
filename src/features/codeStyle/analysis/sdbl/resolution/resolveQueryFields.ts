@@ -22,6 +22,7 @@ export interface Source {
 
 export interface Visibility {
 	readonly sources: readonly Source[];
+	readonly accesses?: DirectRoot['sources'];
 	readonly outer?: Visibility;
 	/** Внешняя область для проверки зависимостей там, где поля разрешаются изолированно. */
 	readonly inherited?: Visibility;
@@ -79,13 +80,14 @@ function rootLookup(path: readonly string[], sources: readonly Source[]) {
 }
 
 export function prepareRoot(field: QueryName, visible: Visibility, metadata: QueryMetadata, path = field.segments.map(normalize)) {
-	const { sources, branch, section } = visible;
-	if (visible.outer || visible.inherited || visible.nested || visible.uncertainSources || visible.branchSources ||
+	const { sources, accesses, branch, section } = visible;
+	if (!accesses || visible.outer || visible.inherited || visible.nested || visible.uncertainSources || visible.branchSources ||
 		visible.guards || visible.join || sources.some(({ access }) => !access.schema || access.tempTableStateId !== undefined ||
 			access.source.kind !== 'table')) { return undefined; }
 	const cached = metadata.directBindings.get(field);
-	if (cached && cached.branch === branch && cached.section === section && cached.sources.length === sources.length &&
-		cached.sources.every(({ source, schema }, i) => source === sources[i].access.source && schema === sources[i].access.schema)) {
+	if (cached && cached.branch === branch && cached.section === section &&
+		(cached.sources === accesses || cached.sources.length === accesses.length &&
+			cached.sources.every(({ source, schema }, i) => source === accesses[i].source && schema === accesses[i].schema))) {
 		return cached;
 	}
 	const { width, repeated, candidates, competitors } = rootLookup(path, sources);
@@ -94,8 +96,7 @@ export function prepareRoot(field: QueryName, visible: Visibility, metadata: Que
 	const proof = sourceField(source, path[width]);
 	if (proof.state !== 'confirmed' || !proof.field) { return undefined; }
 	if (!width && sources.length > 1 && !confirmedSources(candidates, sources, path[0], proof).length) { return undefined; }
-	const root = { branch, section, sources: sources.map(({ access: { source, schema } }) => ({ source, schema })),
-		index: sources.indexOf(source), width, proof };
+	const root = { branch, section, sources: accesses, index: sources.indexOf(source), width, proof };
 	metadata.directBindings.set(field, root);
 	return root;
 }

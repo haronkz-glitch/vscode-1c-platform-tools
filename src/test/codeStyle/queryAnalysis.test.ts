@@ -469,12 +469,21 @@ suite('Code Style: анализ запросов', () => {
 			'|1 КАК Код ИЗ Таблица";',
 			'В = "ВЫБРАТЬ 2" + "ВЫБРАТЬ 3";',
 			'Г = СтрШаблон("ВЫБРАТЬ 4", 1);',
+			'Д = "" "// комментарий',
+			'|DROP ВТ";',
+			'Е = "SELECT\u0301 1";',
+			'Ж = """" "УНИЧТОЖИТЬ ВТ";',
 			'КонецПроцедуры',
 		].join('\n');
 		const result = await analyze(text);
 		assert.equal(result.status, 'ready');
-		assert.equal(result.model.packages.length, 2);
+		assert.deepEqual(result.model.packages.map(pkg => pkg.instructions.map(item =>
+			item.kind === 'select' ? item.first.fields[0].alias?.text : item.kind)), [['Поле'], ['Код'], ['destroy']]);
 		assert.deepEqual(result.model.skippedPackages, []);
+		const destroy = result.model.packages[2].instructions[0];
+		assert.equal(destroy.kind, 'destroy');
+		assert.equal(destroy.name.text, 'ВТ');
+		assert.deepEqual(destroy.name.range, { start: { line: 9, character: 6 }, end: { line: 9, character: 8 } });
 		const instruction = result.model.packages[0].instructions[0];
 		assert.equal(instruction.kind, 'select');
 		const literal = instruction.first.fields[0].expression;

@@ -333,12 +333,45 @@ suite('Code Style: семантика запросов', () => {
 			complete ??= await full();
 			assert.equal(byNames.status, 'ready');
 			assert.equal(complete.status, 'ready');
-			const [narrowField] = byNames.packages[0].scopes[0].fields;
-			const [fullField] = complete.packages[0].scopes[0].fields;
+			const [narrow] = byNames.packages[0].scopes;
+			const [wide] = complete.packages[0].scopes;
 			assert.deepEqual(complete.packages[0].nameProblems, byNames.packages[0].nameProblems);
-			assert.equal(resolved(narrowField).column?.type, undefined);
-			assert.deepEqual(resolved(fullField).column?.type?.types, ['xs:string']);
+			assert.equal(resolved(narrow.fields[0]).column?.type, undefined);
+			assert.deepEqual(resolved(wide.fields[0]).column?.type?.types, ['xs:string']);
+			assert.deepEqual(narrow.projection.columns.details?.map(column => [column.name, column.type]), [['Код', undefined]]);
+			assert.deepEqual(wide.projection.columns.details?.map(column => [column.name, column.type?.types]), [['Код', ['xs:string']]]);
 		}
+	});
+
+	test('З51: новое поле соседней таблицы делает прежнюю прямую привязку неоднозначной', async () => {
+		const text = queryModule(`SELECT Поставщик FROM ${items} AS N, ${partners} AS K`);
+		const syntax = await analyzeQueries(analyzeBsl({ uri, version: '1', text }, token), token);
+		const reused: QueryDirectBindings = new WeakMap();
+		const first = await analyzeQuerySemantics(syntax, token, readSchema, undefined, ['nameProblems'], reused);
+		assert.equal(first.status, 'ready');
+		const [scope] = first.packages[0].scopes;
+		assert.deepEqual(first.packages[0].nameProblems, []);
+		const [binding] = scope.fields;
+		assert.equal(binding.kind, 'direct');
+		assert.equal(binding.sourceId, scope.sources[0].id);
+
+		const supplier = (await readSchema(items.split('.')))?.fields.find(field => field.name === 'Поставщик');
+		const neighbor = await readSchema(partners.split('.'));
+		assert.ok(supplier && neighbor);
+		const changed = { ...neighbor, fields: [...neighbor.fields, supplier] };
+		const second = await analyzeQuerySemantics(syntax, token, async parts => {
+			const schema = await readSchema(parts);
+			return schema === neighbor ? changed : schema;
+		}, undefined, ['nameProblems'], reused);
+		assert.equal(second.status, 'ready');
+		const [pkg] = second.packages;
+		assert.equal(pkg.scopes[0].fields[0].kind, 'unknown');
+		assert.equal(pkg.nameProblems.length, 1);
+		const [problem] = pkg.nameProblems;
+		assert.equal(problem.kind, 'ambiguous');
+		assert.equal(problem.reason, 'multiple-field-sources');
+		assert.equal(rangeText(text, problem.range), 'Поставщик');
+		assert.deepEqual(problem.candidates.map(candidate => candidate.sourceLabel), ['N', 'K']);
 	});
 
 	test('З51: полный и узкий режимы повторно используют вычисленные условия и покрытие перехода', async () => {
@@ -657,6 +690,30 @@ suite('Code Style: семантика запросов', () => {
 		const subquery = await analyzeNames('SELECT 1 AS Marker ORDER BY 1 IN (SELECT 1)');
 		assert.equal(subquery.pkg.scopes.length, 2);
 		assert.deepEqual(subquery.pkg.nameProblems, []);
+	});
+
+	test('R35 S06: сортировка сохраняет ссылки на колонки с известными и неизвестными позициями', async () => {
+		const { pkg, text } = await analyzeNames('SELECT N.Код AS X, 1 AS D, 2 AS D, N.Наименование AS Y, Z.*, N.Поставщик AS P ' +
+			`FROM ${items} AS N ORDER BY P, Y, X, P`);
+		assert.deepEqual(pkg.nameProblems!.map(problem => [problem.section, problem.kind, rangeText(text, problem.range)]),
+			[['select', 'not-found', 'Z']]);
+		const [{ projection, otherFieldUses }] = pkg.scopes;
+		assert.deepEqual(projection.columns.details?.map(column => [column.name, column.position]),
+			[['X', 0], ['Y', 3], ['P', undefined]]);
+		assert.ok(otherFieldUses);
+		assert.equal(otherFieldUses.length, 4);
+		for (const [index, position] of [4, 3, 0, 4].entries()) {
+			const binding = projection.items[position].fields[0];
+			assert.ok(binding);
+			assert.strictEqual(otherFieldUses[index], binding);
+		}
+	});
+
+	test('R35 S07–08: повторные звёздочки учитывают пересечение основ и поздние псевдонимы', async () => {
+		const { pkg } = await analyzeNames('SELECT S.*, S.*, S.*, S.*, 0 AS a4, 1 AS A11 FROM (SELECT 1 AS A, 2 AS A1) AS S');
+		assert.deepEqual(pkg.nameProblems, []);
+		assert.deepEqual(pkg.scopes[0].projection.columns.names.map(column => column.text),
+			['A', 'A1', 'A2', 'A12', 'A3', 'A13', 'A5', 'A14', 'a4', 'A11']);
 	});
 
 	test('R35 S07–08: имена, звёздочка, тип ВТ и конфликт имён результата вложенной выборки', async () => {
