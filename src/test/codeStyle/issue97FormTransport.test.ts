@@ -16,11 +16,15 @@ import type { SourceProvider } from '../../features/codeStyle/contracts/sourcePr
 import {objectType,valueType} from '../../features/codeStyle/analysis/metadata/resolveTypes';
 import { WorkerRules } from '../../features/codeStyle/workers/workerRules';
 import { fingerprint } from '../../features/codeStyle/userRules/ruleModule';
-import { canonicalFileUri } from '../../features/codeStyle/core/identity';
+import { canonicalFileUri, compareText, keyOfPath } from '../../features/codeStyle/core/identity';
+import { sourcePlatform } from '../../features/codeStyle/core/sourcePlatform';
+import type { FormPartSelection } from '../../features/codeStyle/contracts/form';
+import { BslSourceProvider } from '../../features/codeStyle/sources/bsl/bslSource';
+import { diskVersion, sourceInputs } from '../../features/codeStyle/sources/freshness/inputs';
 import { fileUri } from '../../features/codeStyle/sources/project/sourcePaths';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { metadataWriter } from './roleRightsFormats';
-import { deferred, effective, environment, token, withFacts, within, type Environment } from './helpers';
+import { deferred, effective, environment, finishCleanups, token, withFacts, within, type Environment } from './helpers';
 
 const marker = 'MUST_STAY_IN_DATA'.repeat(300);
 const bigDto = {
@@ -41,11 +45,16 @@ class CountingJava extends MetadataReadCache {
     invocations = 0;
     beforeReturn?: () => Promise<void>;
     dto = bigDto;
+    configuration?: { compatibilityMode?: string };
     error?: string;
     async environment() { return {runtime:{java:'fixture',javaVersion:21,jarPath:'fixture.jar'}, stamp:1,support:true,current() {}}; }
     protected watchSupport() {return {dispose() {}};}
     protected run: typeof runMdSparrow = async (_runtime, args) => {
         const params = JSON.parse(await fs.readFile(args[args.indexOf('--params') + 1], 'utf8'));
+        if (params.op === 'cf-configuration-properties-get' && this.configuration) {
+            const dto = { name: 'Test', version: '1.0.0', usePurposes: [], ...this.configuration };
+            return { exitCode: 0, stdout: JSON.stringify(dto), stderr: '' };
+        }
         assert.equal(params.op, 'cf-form-content-get');
         this.invocations++;
         await this.beforeReturn?.();
@@ -101,6 +110,258 @@ function holdJava(reads: CountingJava) {
     reads.beforeReturn = async () => { started.resolve(); await release.promise; };
     return { started, release };
 }
+
+suite('#134: контекст формы BSL в DataSession', () => {
+    const byUri = (a: { uri: string }, b: { uri: string }) => compareText(a.uri, b.uri);
+    const uriOf = (file: string) => canonicalFileUri(fileUri(file));
+    const title = { name: 'Title', key: 'attributes/attribute:title', types: { types: ['xs:string'] } };
+    const object = { name: 'Объект', key: 'attributes/attribute:' + encodeURIComponent('объект'),
+        types: { types: ['cfg:CatalogObject.Goods'] } };
+    function reply(attributes: typeof title[], compatibilityMode?: string, own = true) {
+        return { parts: [{ section: 'callArguments',
+            projection: { attributes, own, rootsComplete: own, ...(compatibilityMode && { compatibilityMode }) },
+            coverage: { complete: own, status: own ? 'ready' : 'partial', scope: 'full',
+                reasons: own ? [] : ['Неполный состав формы или неизвестная базовая форма.'] } }] };
+    }
+
+    async function fixture(e: Environment, reads: CountingJava, extension: boolean) {
+        const directory = extension ? 'extension/src/Catalogs/Goods/Forms/Editor/' : 'Catalogs/Goods/Forms/Editor/Ext/';
+        if (extension) {
+            e.project.layout.extensions = [{ dir: path.join(e.dir, 'extension'), name: 'Ext', format: 'edt', isExtension: true }];
+            const write = metadataWriter((name, text) => e.write('extension/' + name, text), 'edt');
+            await write('Configuration', 'Configuration', 1, '<catalogs>Catalog.Goods</catalogs>');
+            await write('Catalog', 'Goods', 2, '<forms name="Editor"/>', '<objectBelonging>Own</objectBelonging>');
+            await e.write(directory + 'Form.form', '<Form/>');
+        }
+        const { provider } = await setup(e, reads);
+        const module = await e.write(directory + (extension ? 'Module.bsl' : 'Form/Module.bsl'), emptyModule);
+        const listing = await new BslSourceProvider().enumerate(e.project, { files: [fileUri(module)] }, token);
+        assert.deepEqual(listing.errors, []);
+        assert.equal(listing.targets.length, 1);
+        const target = listing.targets[0];
+        const files = {
+            content: path.join(e.dir, directory, extension ? 'Form.form' : 'Form.xml'),
+            descriptor: path.join(e.dir, extension ? 'extension/src/Catalogs/Goods/Goods.mdo' : 'Catalogs/Goods/Forms/Editor.xml'),
+            module, root: path.join(e.dir, extension ? 'extension/src/Configuration/Configuration.mdo' : 'Configuration.xml'),
+        };
+        const inputs = await Promise.all(Object.values(files).map(async (file, i) => ({
+            uri: uriOf(file), generation: i + 1, version: await diskVersion(file), usages: [{ reason: 'direct' }],
+        })));
+        inputs.sort(byUri);
+        const generations = new Map(inputs.map(input => [input.uri, input.generation]));
+        const rules = ['alpha', 'beta', 'other'].map(id => ({ id, definitionRevision: 1, settingsRevision: 'r1' }));
+        const flags = new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT));
+        const operation = { operationId: 1, runId: 'context', projectKey: e.project.key, target, rules,
+            indices: [1, 2, 3], flags: flags.buffer as SharedArrayBuffer };
+        const started = deferred<string | null | undefined>(), release = deferred<void>();
+        let survey = false;
+        const session = new DataSession(operation, e.project, provider, createConfigurationCache(),
+            uri => generations.get(uri) ?? 0, async (uri, expected) => {
+                if (!survey) { return; }
+                if (uri === uriOf(files.descriptor)) { started.resolve(expected); }
+                if (uri === uriOf(files.descriptor) || uri === uriOf(files.root)) { await release.promise; }
+            });
+        function snapshot(...files: string[]) {
+            const sources = sourceInputs(e.project);
+            const versions = new Map(files.map(file => [keyOfPath(file), inputs.find(i => i.uri === uriOf(file))!.version]));
+            sources.revision = () => 0;
+            sources.surveys.set(target.sourceKey, { id: sources.nextSurvey(), revision: 0, versions,
+                includes: () => true, excluded: new Set() });
+            survey = true;
+        }
+        function request(reader = 'alpha', names = ['Title'], dynamic = false) {
+            const part = { section: 'callArguments', filter: { names } } as FormPartSelection;
+            return session.request(reader, { kind: 'readFormParts', selection: { select: [part] },
+                ...(dynamic && { dynamicContext: true as const }) });
+        }
+        async function finish(...statuses: ('completed' | 'skipped' | 'cancelled')[]) {
+            const { proofs } = await session.finish(statuses.map((status, i) => ({
+                ...rules[i], ruleId: rules[i].id, status, usedInputs: [],
+            })));
+            assert.deepEqual(proofs.map(p => p.error), statuses.map(() => undefined));
+            return proofs;
+        }
+        return { reads, provider, session, files, inputs, generations, request, finish, snapshot, started, release, flags };
+    }
+
+    function scenario(name: string, run: (f: Awaited<ReturnType<typeof fixture>>) => Promise<void>, extension = false) {
+        test(name, async () => {
+            const e = await environment(), reads = new CountingJava();
+            const errors: unknown[] = [];
+            let context: Awaited<ReturnType<typeof fixture>> | undefined;
+            try {
+                context = await fixture(e, reads, extension);
+                await run(context);
+            } catch (error) { errors.push(error); }
+            finally {
+                await finishCleanups(errors, [() => context?.release.resolve(), () => context?.session.dispose(),
+                    () => reads.dispose(), e.cleanup]);
+            }
+        });
+    }
+
+    scenario('выборки двух правил и повторный запрос имеют свои ответы и общие входы', async f => {
+        const { request, reads, finish, inputs, session, files } = f;
+        const catalog = path.join(path.dirname(files.root), 'Catalogs/Goods.xml');
+        const owner = { sourceKey: session.operation.target.sourceKey, targetKey: 'fixture:catalog', kind: 'Catalog',
+            name: 'Goods', fullName: 'Catalog.Goods', displayName: 'Goods', uri: fileUri(catalog) };
+        const addressReads: Pick<SourceProvider, 'readMetadataProperties'> = {
+            async readMetadataProperties(_project, _target, ref, fileVersion) {
+                assert.equal(ref, owner.fullName);
+                await fileVersion(fileUri(files.root), { reason: 'all' });
+                await fileVersion(owner.uri, { reason: 'direct' });
+                return { status: 'ready', complete: true, object: owner };
+            },
+        };
+        Object.assign(f.provider, addressReads);
+        const extra = { uri: uriOf(catalog), generation: 5, version: await diskVersion(catalog), usages: [{ reason: 'direct' }] };
+        f.generations.set(extra.uri, extra.generation);
+        assert.deepEqual(await session.request('alpha', { kind: 'readMetadataProperties', object: owner.fullName }),
+            { status: 'ready', complete: true, object: owner });
+        assert.deepEqual(await request(), reply([title]));
+        reads.configuration = { compatibilityMode: 'DontUse' };
+        assert.deepEqual(await request('beta', ['Объект'], true), reply([object], 'DontUse'));
+        assert.deepEqual(await request('alpha', ['Title', 'Объект']), reply([title, object]));
+        const proofs = await finish('completed', 'skipped', 'completed');
+        const alpha = inputs.map(input => input.uri === uriOf(files.root)
+            ? { ...input, inventory: true, usages: [{ reason: 'all' }, { reason: 'direct' }] } : input);
+        assert.deepEqual(proofs.map(p => p.dependencies), [[...alpha, extra].sort(byUri), inputs, []]);
+    });
+
+    scenario('динамический контекст CF без режима', async ({ reads, request }) => {
+        reads.configuration = {};
+        assert.deepEqual(await request('alpha', ['Title'], true), reply([title]));
+    });
+
+    scenario('вложенная форма EDT CFE не наследует принадлежность владельца и режим CF', async ({ reads, request }) => {
+        reads.configuration = { compatibilityMode: 'DontUse' };
+        assert.deepEqual(await request('alpha', ['Title'], true), reply([title], undefined, false));
+    }, true);
+
+    scenario('отмена первого читателя сохраняет входы для повтора и выборку второго', async f => {
+        const { started, release } = holdJava(f.reads);
+        const cancelled = assert.rejects(f.request(), { code: 'cancelled' });
+        const other = f.request('beta', ['Объект']);
+        const settled = Promise.allSettled([cancelled, other]);
+        try {
+            await within(started.promise);
+            Atomics.store(f.flags, 1, 1);
+            f.session.refresh();
+            release.resolve();
+            await cancelled;
+            assert.deepEqual(await other, reply([object]));
+            const [first, second] = await f.finish('cancelled', 'completed');
+            assert.deepEqual(first.retryInputs.map(({ uri, generation }) => ({ uri, generation })).sort(byUri),
+                f.inputs.filter(input => input.uri !== uriOf(f.files.module)).map(({ uri, generation }) => ({ uri, generation })));
+            assert.deepEqual(second.dependencies, f.inputs);
+        } finally { release.resolve(); await settled; }
+    });
+
+    for (const key of ['content', 'descriptor', 'root'] as const) {
+        scenario('первичная фиксация без ' + key, async ({ files, inputs, request, finish }) => {
+            await fs.unlink(files[key]);
+            if (key === 'root') {
+                await assert.rejects(request(), { code: 'sourceReadFailed' });
+                return;
+            }
+            assert.deepEqual(await request(), { parts: [] });
+            const [proof] = await finish('completed');
+            assert.deepEqual(proof.dependencies, inputs.map(input => input.uri === uriOf(files[key])
+                ? { ...input, version: null } : input));
+        });
+    }
+
+    for (const [name, change, code] of [
+        ['исчезли форма и корень', 'missing', undefined],
+        ['исчезли форма и корень с конфликтом подтверждения', 'missingConflict', undefined],
+        ['каталог вместо формы', 'content', 'sourceReadFailed'],
+        ['каталог вместо корня', 'root', 'sourceReadFailed'],
+        ['при смене формы исчез корень', 'removed', 'sourceReadFailed'],
+        ['схема B корректна', 'valid', 'staleSource'],
+        ['ошибка схемы B при смене формы', 'invalid', 'sourceReadFailed'],
+        ['конфликт подтверждения дескриптора до модели', 'conflict', 'staleSource'],
+    ] as const) {
+        scenario('адресная подготовка — ' + name, async f => {
+            const { descriptor, content, root } = f.files;
+            const conflict = change === 'conflict';
+            f.snapshot(...(conflict ? [descriptor] : [content, root]));
+            const pending = f.request();
+            const settled = Promise.allSettled([pending]);
+            try {
+                const expected = await within(f.started.promise);
+                if (conflict) {
+                    assert.equal(expected, await diskVersion(descriptor));
+                    f.generations.set(uriOf(descriptor), 100);
+                } else {
+                    assert.equal(expected, undefined);
+                    if (change === 'missing' || change === 'missingConflict') {
+                        await fs.unlink(content);
+                        await fs.unlink(root);
+                        if (change === 'missingConflict') { f.generations.set(uriOf(root), 100); }
+                    } else if (change === 'root' || change === 'content') {
+                        await fs.unlink(f.files[change]);
+                        await fs.mkdir(f.files[change]);
+                    } else {
+                        if (change !== 'valid') { await fs.appendFile(content, '\n'); }
+                        if (change === 'removed') { await fs.unlink(root); }
+                        else if (change === 'invalid') {
+                            await fs.writeFile(root, '<MetaDataObject version="bad"/>');
+                            // A conflict confirming A must not mask the new schema's error.
+                            f.generations.set(uriOf(root), 100);
+                        } else { await fs.appendFile(root, '\n'); }
+                    }
+                }
+                f.release.resolve();
+                if (code) {
+                    await assert.rejects(pending, { code, ...(change === 'invalid' && { message: /version.*bad/ }) });
+                    if (conflict) { assert.equal(f.reads.invocations, 0); }
+                } else {
+                    assert.deepEqual(await pending, { parts: [] });
+                    if (change === 'missingConflict') {
+                        const rule = f.session.operation.rules[0];
+                        const { proofs } = await f.session.finish([{ ...rule, ruleId: rule.id, status: 'completed', usedInputs: [] }]);
+                        assert.deepEqual(proofs.map(proof => proof.error?.code), ['staleSource']);
+                        return;
+                    }
+                    const [proof] = await f.finish('completed');
+                    assert.deepEqual(proof.dependencies, f.inputs);
+                }
+            } finally { f.release.resolve(); await settled; }
+        });
+    }
+
+    for (const [name, key, code] of [
+        ['смена модуля без события', 'module', 'staleSource'],
+        ['исчезновение формы', 'content', 'sourceReadFailed'],
+        ['исчезновение модуля', 'module', 'sourceReadFailed'],
+    ] as const) {
+        scenario('во время загрузки модели — ' + name, async ({ reads, files, request }) => {
+            const { started, release } = holdJava(reads);
+            const pending = request();
+            const settled = Promise.allSettled([pending]);
+            try {
+                await within(started.promise);
+                if (code === 'staleSource') { await fs.appendFile(files[key], '\n'); }
+                else { await fs.unlink(files[key]); }
+                release.resolve();
+                await assert.rejects(pending, { code });
+            } finally { release.resolve(); await settled; }
+        });
+    }
+
+    for (const code of ['staleSource', 'dirtySource', 'sourceReadFailed'] as const) {
+        scenario('дескриптор между выборками — ' + code, async ({ request, files }) => {
+            assert.deepEqual(await request(), reply([title]));
+            const dirty = sourcePlatform.dirty;
+            try {
+                if (code === 'dirtySource') { sourcePlatform.dirty = uri => uri === uriOf(files.descriptor) || dirty(uri); }
+                else if (code === 'staleSource') { await fs.appendFile(files.descriptor, '\n'); }
+                else { await fs.unlink(files.descriptor); }
+                await assert.rejects(request('beta', ['Объект']), { code });
+            } finally { sourcePlatform.dirty = dirty; }
+        });
+    }
+});
 
 suite('Task 97: реальные DataSession, Compute runner и Store (Java на границе заменена DTO)', () => {
     test('отборы не умножают Java-чтения; пустой запрос и пустой ответ имеют разные доказательства', async () => {

@@ -10,39 +10,79 @@ import type { CancellationToken } from 'vscode';
 import { stableHashParts, targetCompare, targetKeyOfPathKey } from '../../core/identity';
 import type { CodeStyleError, ProjectRef, SourceRef, TargetDescriptor } from '../../contracts/targets';
 import type { SourceInventory, SourceProvider, SourceSelection } from '../../contracts/sourceProvider';
+import { groupOf } from '../freshness/inputGroups';
 import { diskVersion, sourceInputs, stale } from '../freshness/inputs';
-import { fileUri, filePath, sameFile } from '../project/sourcePaths';
+import { fileUri, filePath, sameFile, type ResolvedSourcePath } from '../project/sourcePaths';
 import { FormsReader } from './formReads';
 import { contentName, formAt, formDirectory, formEnabledRoot } from './formPaths';
 
+function formKey(source: SourceRef, ref: ResolvedSourcePath) {
+	return targetKeyOfPathKey(source, 'form', ref.key);
+}
+
+function formDescriptor(project: ProjectRef, source: SourceRef, ref: ResolvedSourcePath, location: NonNullable<ReturnType<typeof formAt>>,
+	targetVersion: string, configurationVersion: string, targetKey = formKey(source, ref)): TargetDescriptor {
+	return {
+		projectKey: project.key, sourceKey: source.key, sourceKind: 'form', targetKey,
+		uri: fileUri(ref.file), sourceVersion: targetVersion, sourceRoot: source.root, name: location.name, format: source.format,
+		metadata: { configurationFile: source.entry, objectFile: ref.file, targetVersion, configurationVersion },
+		form: { moduleUri: fileUri(location.module), descriptorUri: fileUri(location.descriptor), own: source.kind === 'configuration',
+			ownerUri: location.ownerFile && fileUri(location.ownerFile), ownerFullName: location.ownerFullName },
+	};
+}
+
+function ignoreMissing(error: unknown) {
+	if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+	return undefined;
+}
+
 export class FormSourceProvider extends FormsReader implements SourceProvider {
 	readonly kind = 'form' as const;
+
+	private async withSchema(project: ProjectRef, source: SourceRef, target: TargetDescriptor) {
+		const schemaVersion = await this.metadataProvider.schemaVersion(project, source, target);
+		return { ...target, metadata: { ...target.metadata!, schemaVersion } };
+	}
 
 	/** Internal BSL consumer: only its exact managed form's selected root names, no extra target execution. */
 	async readBslFormContext(project: ProjectRef, target: TargetDescriptor, fileVersion: FileVersion, token: CancellationToken) {
 		if (target.sourceKind !== 'bsl') { return; }
 		checkCancellation(token);
-		const { paths } = sourceInputs(project), file = filePath(target.uri,true), source = bslSource(project,target,paths);
-		const location = file && source && formAt(source,file);
+		const inputs = sourceInputs(project), { paths } = inputs;
+		const file = filePath(target.uri, true), source = bslSource(project, target, paths);
+		const location = file && source && formAt(source, file);
 		if (!file || !source || !location || location.role !== 'module') { return; }
-		const files = [location.content, location.descriptor, location.module, source.entry];
-		const uris = files.map(file => {
-			paths.resolve(file).admit(source.key);
-			return fileUri(file);
+		const ref = paths.resolve(location.content);
+		const files = [ref, paths.resolve(location.descriptor), paths.resolve(location.module), paths.resolve(source.entry)];
+		const uris = files.map(input => {
+			input.admit(source.key);
+			return fileUri(input.file);
 		});
-		const versions = await Promise.all(uris.map(uri => fileVersion(uri,{reason:'direct'}).catch(error => {
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
-			return undefined;
-		})));
+		const versions = await Promise.all(uris.map(uri => fileVersion(uri, { reason: 'direct' }).catch(ignoreMissing)));
 		checkCancellation(token);
 		if (versions.some(v => v === undefined)) { return; }
-		const inventory = await this.enumerate(project, {files:[uris[0]],sourceKeys:[source.key]}, token);
+		let form: TargetDescriptor;
+		try {
+			// A vanished form skips the root read. Otherwise the current schema must succeed before reporting a version conflict.
+			const targetVersion = await diskVersion(ref.file).catch(ignoreMissing);
+			checkCancellation(token);
+			if (targetVersion === undefined) { return; }
+			const configurationVersion = await diskVersion(source.entry);
+			checkCancellation(token);
+			const descriptor = formDescriptor(project, source, ref, location, targetVersion, configurationVersion);
+			form = await this.withSchema(project, source, descriptor);
+		} catch (error) {
+			checkCancellation(token);
+			throw new SourceDataError('sourceReadFailed', String(error));
+		}
 		checkCancellation(token);
-		const form = inventory.targets.length === 1 ? inventory.targets[0] : undefined;
-		if (!inventory.complete) { throw new SourceDataError('sourceReadFailed', inventory.errors[0]?.message ?? 'Не прочитано описание формы.'); }
-		if (!form?.form || form.metadata?.schemaSupported === false) { return; }
+		if (!form.form || form.metadata?.schemaSupported === false) { return; }
 		if (form.metadata?.targetVersion !== versions[0] || form.metadata?.configurationVersion !== versions[3] ||
-			!sameFile(file, filePath(form.form.moduleUri,true) ?? '')) { stale(); }
+			!sameFile(file, filePath(form.form.moduleUri, true) ?? '')) { stale(); }
+		const group = groupOf(fileVersion);
+		await group?.inputs?.checked(group.uris);
+		checkCancellation(token);
+		inputs.accept(form, ref);
 		const verify = async () => {
 			const current = await Promise.all(uris.map(uri => persistedVersion(uri)));
 			if (current.some((v,i) => v !== versions[i])) { stale(); }
@@ -100,23 +140,15 @@ export class FormSourceProvider extends FormsReader implements SourceProvider {
 			if (!formEnabledRoot(source)) { unsupported(source); return; }
 			const location = formAt(source, file);
 			if (location?.role !== 'content') { return; }
-			const targetKey = targetKeyOfPathKey(source, this.kind, ref.key);
+			const targetKey = formKey(source, ref);
 			if (requested && requested !== targetKey || seen.has(targetKey)) { return; }
 			seen.add(targetKey);
 			try {
-				const targetVersion = await diskVersion(ref.file).catch(error => {
-					if (partial && (error as NodeJS.ErrnoException).code === 'ENOENT') { return undefined; }
-					throw error;
-				});
+				const targetVersion = await diskVersion(ref.file).catch(partial ? ignoreMissing : undefined);
 				if (targetVersion === undefined) { return; }
 				const configVersion = await configurationVersion(source);
-				const target: TargetDescriptor = { projectKey: project.key, sourceKey: source.key, sourceKind: this.kind, targetKey,
-					uri: fileUri(ref.file), sourceVersion: targetVersion, sourceRoot: source.root, name: location.name, format: source.format,
-					metadata: { configurationFile: source.entry, objectFile: ref.file, targetVersion, configurationVersion: configVersion },
-					form: { moduleUri: fileUri(location.module), descriptorUri: fileUri(location.descriptor), own: source.kind === 'configuration',
-						ownerUri: location.ownerFile && fileUri(location.ownerFile), ownerFullName: location.ownerFullName } };
-				const schemaVersion = await this.metadataProvider.schemaVersion(project, source, target);
-				const supported = { ...target, metadata: { ...target.metadata!, schemaVersion } };
+				const target = formDescriptor(project, source, ref, location, targetVersion, configVersion, targetKey);
+				const supported = await this.withSchema(project, source, target);
 				if (!token.isCancellationRequested && selection.allowsTarget?.(supported) !== false) {
 					inputs.accept(supported, ref);
 					targets.push(supported);
