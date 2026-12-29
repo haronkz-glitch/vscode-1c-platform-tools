@@ -15,26 +15,36 @@ function sameStatement(ix: FlowIndex, a: FlowStatement, b: FlowStatement, check:
 }
 
 function commonTail(ix: FlowIndex, branches: readonly number[], check: () => void) {
+	const first = ix.byBody.get(branches[0]);
 	// Keep child constructs in place so that a match cannot cross one.
-	function statement(bodyId: number, offset: number) {
+	function statement(entries: typeof first, offset: number) {
 		check();
-		const entry = ix.byBody.get(bodyId)?.at(-1 - offset);
+		const entry = entries?.at(-1 - offset);
 		return entry && 'from' in entry ? entry : undefined;
 	}
-	function matches(offset: number): boolean {
-		const first = statement(branches[0], offset);
-		if (!first) { return false; }
+	let reference = statement(first, 0);
+	if (!reference) { return; }
+	const second = ix.byBody.get(branches[1]);
+	function group(index: number) {
+		return index === 0 ? first : index === 1 ? second : ix.byBody.get(branches[index]);
+	}
+	function matches(left: FlowStatement, offset: number): boolean {
 		for (let i = 1; i < branches.length; i++) {
-			const other = statement(branches[i], offset);
-			if (!other || !sameStatement(ix, first, other, check)) { return false; }
+			const other = statement(group(i), offset);
+			if (!other || !sameStatement(ix, left, other, check)) { return false; }
 		}
 		return true;
 	}
 	let operatorCount = 0;
-	while (matches(operatorCount)) { operatorCount++; }
+	while (reference && matches(reference, operatorCount)) {
+		operatorCount++;
+		reference = statement(first, operatorCount);
+	}
 	if (!operatorCount) { return; }
-	const branchRanges = branches.map(id =>
-		rangeFor(ix, statement(id, operatorCount - 1)!.from, statement(id, 0)!.end));
+	const branchRanges = branches.map((_, i) => {
+		const entries = group(i);
+		return rangeFor(ix, statement(entries, operatorCount - 1)!.from, statement(entries, 0)!.end);
+	});
 	return { operatorCount, branchRanges };
 }
 
@@ -78,11 +88,10 @@ export function branchTails(ix: FlowIndex, check: () => void): BslBranchTailFact
 		})) { continue; }
 		const from = first.headerStart.codeIndex, end = last.boundary.codeIndex + 1;
 		if (hasBarrier(from, end)) { continue; }
-		const hasExplicitExit = hasExit(from, end);
 		const tail = commonTail(ix, branches, check);
 		if (tail) {
 			result.push({ methodKey: methodKey(ix.owners[id]), keywordRange: first.headerStart.range,
-				...tail, hasExplicitExit });
+				...tail, hasExplicitExit: hasExit(from, end) });
 		}
 	}
 	return result;

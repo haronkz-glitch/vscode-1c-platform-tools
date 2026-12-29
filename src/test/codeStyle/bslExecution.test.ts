@@ -910,6 +910,20 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.deepEqual([analyses, syntaxBuilds, callBuilds, queryAnalyses], [1, 1, 1, 0]);
 	});
 
+	test('#126: прямые вызовы с Flow и без него учитывают и получателя, и вызывающий метод', async () => {
+		computeLayout = true;
+		const text = ['&AtClient', 'Procedure One()', 'Lib.F(); Other.F();', 'EndProcedure',
+			'&AtClient', 'Procedure Two()', 'Lib.F();', 'EndProcedure'].join('\n');
+		await checkSnapshot(text, ['filters'], async ({ bsl }) => {
+			const request = { resolve: 'direct', filter: { receiverNames: ['lib'], callerMethods: ['one'] } } as const;
+			for (const selection of [request, { ...request, flow: {} }]) {
+				const result = await bsl.calls(selection);
+				assert.equal(result.status, 'ready');
+				assert.deepEqual(result.records.map(r => r.location.range.start), [{ line: 2, character: 4 }]);
+			}
+		});
+	});
+
 	test('#126: форма с пустым отбором не читает модуль, отбор без совпадений возвращает версию модуля', async () => {
 		computeLayout = true;
 		const uri = projects.fileUri(path.join(e.dir, 'Form.xml')), moduleUri = projects.fileUri(path.join(e.dir, 'Module.bsl'));

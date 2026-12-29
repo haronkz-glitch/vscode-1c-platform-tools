@@ -79,15 +79,26 @@ function merge(values: Values[]): Values {
 }
 
 function join(target: Environment, branches: Environment[], check: () => void) {
-	const names = new Set<string>();
-	for (const branch of branches) {
-		check();
-		for (const name of branch.keys()) { check(); names.add(name); }
+	check();
+	// Each branch inherits every original key, even when its value becomes unknown.
+	const initialSize = target.size;
+	let values: Values[] | undefined, steps = 0;
+	for (let i = 0; i < branches.length; i++) {
+		if (++steps % 256 === 0) { check(); }
+		const branch = branches[i];
+		if (i > 0 && branch.size <= initialSize) { continue; }
+		for (const name of branch.keys()) {
+			if (++steps % 256 === 0) { check(); }
+			if (i > 0 && target.has(name)) { continue; }
+			values ??= new Array<Values>(branches.length);
+			for (let j = 0; j < branches.length; j++) {
+				if (++steps % 256 === 0) { check(); }
+				values[j] = branches[j].get(name);
+			}
+			target.set(name, merge(values));
+		}
 	}
-	for (const name of names) {
-		check();
-		target.set(name, merge(branches.map(branch => branch.get(name))));
-	}
+	check();
 }
 
 function clearStructures(environment: Environment) {

@@ -165,8 +165,9 @@ export function analyzeBsl(source: DependencySnapshot, cancellation: { readonly 
 	if (!lexical) { return Object.freeze({ status: 'skipped', reason: 'incomplete' }); }
 	const bodies = parseBodies(lexical.codeTokens, checkCancellation);
 	if (!Array.isArray(bodies)) { return Object.freeze(bodies); }
-	for (const token of lexical.tokens) {
-		checkCancellation();
+	for (let i = 0; i < lexical.tokens.length; i++) {
+		if (i % 256 === 0) { checkCancellation(); }
+		const token = lexical.tokens[i];
 		Object.freeze(token.range.start);
 		Object.freeze(token.range.end);
 		Object.freeze(token.range);
@@ -174,6 +175,7 @@ export function analyzeBsl(source: DependencySnapshot, cancellation: { readonly 
 	}
 	Object.freeze(lexical.tokens);
 	Object.freeze(lexical.codeTokens);
+	checkCancellation();
 	return freezeSnapshot({
 		status: 'ready',
 		model: { uri: source.uri, sourceVersion: source.version, text: source.text, lines, ...lexical, bodies },

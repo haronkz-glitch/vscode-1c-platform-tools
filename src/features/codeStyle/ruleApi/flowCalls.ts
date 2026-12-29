@@ -6,9 +6,11 @@ import { identifier, protectedTry, self, type FlowIndex } from '../analysis/bsl/
 import type {FlowStatement} from '../analysis/bsl/statementLayout';
 import {dynamicBareNamesPossible, platformFormMember} from '../analysis/forms/platformFormContext';
 import {projectBslCalls,type BslCallRouteServices} from './targetBslCalls';
+import type { NormalizedCallsSelection } from './bslCallsSelection';
 import type {MetadataObjectIdentity} from '../contracts/targets';
 
 const lower=(s:string)=>s.toLowerCase();
+type FlowSelection = NormalizedCallsSelection<BslFlowCallsSelection>;
 type Candidate={site:CallSite; st?:FlowStatement; from:number; path?:BslToken[]; literal?:string; run?:Candidate};
 type Arg=NonNullable<FlowCall['flowArguments']>[number];
 function literal(t: BslToken, literalString: string | undefined): Arg['literal'] {
@@ -26,7 +28,7 @@ const managerOps = [
 function argument(ix: FlowIndex, arg: CallSite['args'][number] | undefined): BslToken[] | undefined {
 	if (arg && arg.end - arg.from <= 3) { return ix.ts.slice(arg.from, arg.end); }
 }
-function candidates(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallFacts,check:()=>void) {
+function candidates(ix:FlowIndex,s:FlowSelection,facts:CallFacts,check:()=>void) {
 	const run=s.flow.assignmentRun, opts=s.filter, sets=(v:readonly string[]|undefined)=>v && new Set(v.map(lower));
 	const receivers=sets(opts?.receiverNames), callees=sets(opts?.calleeNames), callers=sets(opts?.callerMethods);
 	const out:Candidate[]=[], group:Candidate[]=[];
@@ -43,8 +45,8 @@ function candidates(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallFacts,check:(
 		if (b < 0 || !ix.usable(ix.owners[b], site.availabilityPath === 'server')
 			|| s.flow.excludeLoops && ix.loopEntry[b] !== undefined
 			|| s.flow.excludeProtectedTryBody && (ix.exceptionContext[b] & protectedTry)) { continue; }
-		const from=i-(site.receiver?2:0)-2, st=ix.startStatement.get(from);
-		const whole=st && identifier(ix.ts[from]) && ix.ts[from+1].text==='=' && !site.computed && ix.closing.get(i+1)===st.end-1 ? st : undefined;
+		const from=i-(site.receiver?2:0)-2, st=ix.assignmentByStart.get(from);
+		const whole=st && identifier(ix.ts[from]) && !site.computed && ix.closing.get(i+1)===st.end-1 ? st : undefined;
 		const c:Candidate={site,from,st:whole}; if (!run) { out.push(c); continue; }
 		if (!whole) { continue; }
 		if (run.literalStringArgumentIndex!==undefined) { c.literal=site.args.find(a=>a.index===run.literalStringArgumentIndex)?.literalString; if (c.literal===undefined) { continue; } }
@@ -73,11 +75,15 @@ function origin(ix:FlowIndex,c:Candidate):Origin|undefined {
 	// An earlier local assignment whose value escaped is not proof of an owner attribute.
 	return {path,st};
 }
-export async function flowCalls(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallFacts,services:BslCallRouteServices): Promise<BslFlowCallsResult> {
+export async function flowCalls(ix:FlowIndex,s:FlowSelection,facts:CallFacts,services:BslCallRouteServices): Promise<BslFlowCallsResult> {
 	const {check,metadata,scope}=services, base={uri:ix.model.uri,sourceVersion:ix.model.sourceVersion};
 	const selected=candidates(ix,s,facts,check);
-	const projected=await projectBslCalls(s,{...facts,calls:selected.map(c=>c.site)},services,true);
+	const sites = selected.map(c => c.site);
+	check();
+	const projected = await projectBslCalls(s, facts, services, sites);
+	check();
 	if (projected.status!=='ready') { return projected; }
+	if (!projected.records.length) { return { ...projected, ...base }; }
 	const byKey=new Map(selected.map(c=>[c.site.key,c]));
 	const origins=new Map<Candidate,Origin|undefined>(), roots=new Set<string>();
 	for (const rec of projected.records) {
@@ -129,11 +135,14 @@ export async function flowCalls(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallF
 	for (const [run,o] of origins) { check(); if (o) { proofs.set(run,await prove(o)); } }
 	const records:FlowCall[]=projected.records.map(rec=>{
 		check(); const c=byKey.get(rec.key)!, st=c.st, t=ix.ts[c.from];
-		let position = 0;
+		let position = 0, steps = 0;
 		const args = rec.arguments?.map(a => {
-			check();
+			if (++steps % 256 === 0) { check(); }
 			// Both lists follow slot order, but empty arguments leave gaps in the indices.
-			while (c.site.args[position].index < a.index) { check(); position++; }
+			while (c.site.args[position].index < a.index) {
+				if (++steps % 256 === 0) { check(); }
+				position++;
+			}
 			const { from, end } = c.site.args[position++];
 			const lit = end - from === 1 ? literal(ix.ts[from], a.literalString) : undefined;
 			const ref=c.run && a.index===s.flow.assignmentRun?.referenceArgumentIndex ? proofs.get(c.run) : undefined;
@@ -142,5 +151,6 @@ export async function flowCalls(ix:FlowIndex,s:BslFlowCallsSelection,facts:CallF
 		return {...rec,...(args && {flowArguments:args}),...(st && {statement:{methodKey:st.methodKey,bodyId:st.bodyId,ordinal:st.ordinal,
 			range:{start:t.range.start,end:ix.ts[st.end-1].range.end},wholeRhs:true,target:{name:t.text,binding:binding(st,t)}}})};
 	});
+	check();
 	return {...projected,...base,records};
 }

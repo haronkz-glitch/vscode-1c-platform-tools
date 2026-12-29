@@ -83,6 +83,8 @@ suite('Code Style: общая структурная модель BSL', () => {
 			assert.deepEqual(model.lines, lines);
 			assert.deepEqual(model.nonBlankPrefix, [0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11]);
 			assert.deepEqual(model.tokens.filter(t => t.keyword).map(t => t.keyword), ['async', 'function', 'export', 'endfunction']);
+			assert.deepEqual(model.codeTokens.filter(t => t.range.start.line === 7).map(t => t.text),
+				['If', '(', ')', ';', 'Goto', '~', 'EndIf', ';']);
 			assert.deepEqual(model.tokens.filter(t => t.kind !== 'word' && t.kind !== 'symbol').map(t => [t.kind, t.text]), [
 				['annotation', '&AtClient'], ['comment', '// текст 😀'], ['string', '"EndIf ""a"" 😀'],
 				['comment', '// " между фрагментами'], ['string', '|#Delete"'], ['date', "'20261128'"],
@@ -91,6 +93,9 @@ suite('Code Style: общая структурная модель BSL', () => {
 			assert.equal(model.tokens[0].range.start.character, 2);
 			let index = 0;
 			for (const token of model.tokens) {
+				if (token.kind === 'symbol' || token.text === 'If' || token.text === 'EndIf') {
+					assert.ok(!Object.hasOwn(token, 'keyword'), token.text);
+				}
 				if (token.kind === 'comment') {
 					assert.ok(!Object.hasOwn(token, 'codeIndex'));
 				} else {

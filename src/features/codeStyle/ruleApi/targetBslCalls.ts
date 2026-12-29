@@ -6,9 +6,10 @@ import type { CallFacts, CallSite, Side } from '../analysis/bsl/callFacts';
 import type { BslModuleInfo, CommonModuleFlags } from '../analysis/bsl/types';
 import type { Projection } from '../analysis/forms/callTypes';
 import { dynamicBareNamesPossible } from '../analysis/forms/platformFormContext';
-import type { BslCallFact, BslCallsResult, BslCallsSelection, BslCallSitesResult, BslCallSitesSelection, BslExportFact } from '../contracts/bslCalls';
+import type { BslCallFact, BslCallsResult, BslCallSitesResult, BslCallSitesSelection, BslExportFact } from '../contracts/bslCalls';
 import type { MetadataApi } from '../contracts/metadata';
 import { freezeSnapshot } from '../core/freezeSnapshot';
+import type { NormalizedCallsSelection } from './bslCallsSelection';
 
 type Scope = { readonly kind: 'form'; readonly own: boolean } | { readonly kind: 'bsl'; readonly module: BslModuleInfo };
 export interface BslCallRouteServices {
@@ -137,20 +138,22 @@ function providerLookup(services: BslCallRouteServices, opted: boolean, formals:
 }
 const compare = (a: string, b: string) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0;
 
-export async function projectBslCalls(selection: BslCallsSelection, facts: CallFacts, services: BslCallRouteServices, formals = false): Promise<BslCallsResult> {
+export async function projectBslCalls(selection: NormalizedCallsSelection, facts: CallFacts, services: BslCallRouteServices,
+	preparedFlowCandidates?: readonly CallSite[]): Promise<BslCallsResult> {
 	const { scope, check } = services, { filter: f } = selection, direct = selection.resolve === 'direct';
 	const opted = direct && selection.includeSimpleConditionalExports === true;
-	const receiverNames = names(f?.receiverNames), callerNames = names(f?.callerMethods);
+	const receiverNames = preparedFlowCandidates ? undefined : names(f?.receiverNames);
+	const callerNames = preparedFlowCandidates ? undefined : names(f?.callerMethods);
 	const methodInfo = scope.kind === 'bsl' ? scope.module : undefined;
 	const candidates: { site: CallSite; side: Side; refinable: boolean; common: boolean }[] = [];
 	const receiverSet = new Map<string,string>();
 	let complete = facts.complete;
-	const sites = !formals && f?.calleeNames ? namedSites(facts, f.calleeNames, check) : facts.calls;
+	const sites = preparedFlowCandidates ?? (f?.calleeNames ? namedSites(facts, f.calleeNames, check) : facts.calls);
 	for (const site of sites) {
 		check();
-		if (site.neutralExcluded) { continue; }
-		if (!allows(receiverNames, site.receiver) || !allows(callerNames, site.method) ||
-			f?.loopKinds && (!site.loop || !f.loopKinds.includes(site.loop.kind))) { continue; }
+		if (!preparedFlowCandidates && (site.neutralExcluded || !allows(receiverNames, site.receiver) ||
+			!allows(callerNames, site.method))) { continue; }
+		if (f?.loopKinds && (!site.loop || !f.loopKinds.includes(site.loop.kind))) { continue; }
 		const side = syntaxSide(scope, site, facts.methods, opted);
 		const defs = facts.methods.get(key(site.method));
 		const refinable = direct && methodInfo?.kind === 'common' && defs?.length === 1 &&
@@ -164,6 +167,10 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 			(accepts(f?.calleeKinds, 'commonModule') || accepts(f?.calleeKinds, 'unknown')) && (side === 'server' || side === 'client' && scope.kind === 'form' || refinable);
 		if (common) { receiverSet.set(key(site.receiver!), site.receiver!); }
 		candidates.push({ site, side, refinable, common });
+	}
+	if (!candidates.length) {
+		check();
+		return freezeSnapshot({ status: 'ready', complete, records: [], providers: [] });
 	}
 	const receivers = [...receiverSet.values()];
 	const needsForm = direct && scope.kind === 'form' && (receivers.length > 0 ||
@@ -181,23 +188,19 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 		flags.clientOrdinaryApplication === false && flags.externalConnection === false;
 	const owner = direct && methodInfo?.kind === 'other' && candidates.some(c => c.side === 'server') ?
 		await objectContext(services, receivers) : undefined;
-	const lookup = providerLookup(services, opted, formals);
+	const lookup = providerLookup(services, opted, preparedFlowCandidates !== undefined);
 	const exportRequests = new Map(selection.providerExports?.map(p => [key(p.receiverName), p.methodNames]));
 	const selectedProviders = new Map<string,{ name: string; exports: BslExportFact[] }>();
 	const records: BslCallFact[] = [];
 	const indexes = selection.argumentIndexes;
-	let selectedIndexes: Set<number> | undefined;
 	function projectArguments(site: CallSite) {
 		if (!indexes) { return; }
-		if (!indexes.length) { return []; }
-		if (indexes !== 'all' && !selectedIndexes) {
-			selectedIndexes = new Set<number>();
-			for (const index of indexes) { check(); selectedIndexes.add(index); }
-		}
+		if (indexes !== 'all' && !indexes.size) { return []; }
 		const args = [];
-		for (const arg of site.args) {
-			check();
-			if (!selectedIndexes || selectedIndexes.has(arg.index)) { args.push(publicArgument.getOrCompute(arg)); }
+		for (let i = 0; i < site.args.length; i++) {
+			if ((i + 1) % 256 === 0) { check(); }
+			const arg = site.args[i];
+			if (indexes === 'all' || indexes.has(arg.index)) { args.push(publicArgument.getOrCompute(arg)); }
 		}
 		return args;
 	}

@@ -306,12 +306,14 @@ suite('Code Style: пользовательское правило read-attribut
 			'ElsIf Other Then', 'Y = Catalogs.A.FindByCode("2");',
 			'Else', 'X = Catalogs.B.FindByCode("3");', 'EndIf;',
 			'U = X.Код;', 'V = Y.Код;',
+			'Z = Catalogs.A.FindByCode("1");', 'If Flag Then Z = Catalogs.B.FindByCode("2"); EndIf;',
+			'W = Z.Код;',
 		];
 		const context = contextFor(lines, ['A', 'B'].map(name => ({ ...catalog, name })));
 		const result = await localMemberAnalysis(context)();
 		assert.equal(result.status, 'ready');
 		assert.deepEqual(result.records.map(r => [r.receiverText, r.name, r.alternatives.map(a => a.object?.name ?? a.mode)]),
-			[['X', 'Код', ['A', 'unknown', 'B']], ['Y', 'Код', ['unknown', 'A']]]);
+			[['X', 'Код', ['A', 'unknown', 'B']], ['Y', 'Код', ['unknown', 'A']], ['Z', 'Код', ['B', 'A']]]);
 	});
 
 	test('Неизвестная локальная переменная после условия скрывает реквизит владельца', async () => {

@@ -5,6 +5,7 @@ import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
 import type { MetadataApi } from '../../features/codeStyle/contracts/metadata';
 import type { BslCallsSelection } from '../../features/codeStyle/contracts/bslCalls';
+import { normalizeBslCallsSelection } from '../../features/codeStyle/ruleApi/bslCallsSelection';
 import { projectBslCalls, type BslCallRouteServices } from '../../features/codeStyle/ruleApi/targetBslCalls';
 
 const modules = path.resolve('cf', 'CommonModules');
@@ -37,7 +38,7 @@ function fixture(scope: BslCallRouteServices['scope'], overrides: Partial<BslCal
 		readMethods:async()=>{reads.methods++;return commonMethodIndex(source(provider),()=>{});},
 		readFormContext:async()=>{reads.form++;return {projection:{own:true,rootsComplete:true,attributes:[]}, dynamic:false};}, ...overrides };
 	const run = async(text:string, selection=query) => {
-		const result = await projectBslCalls(selection,callFacts(source(text)),s);
+		const result = await projectBslCalls(normalizeBslCallsSelection(selection),callFacts(source(text)),s);
 		assert.ok(result.status === 'ready'); return result;
 	};
 	return {run,reads,metadata};
@@ -89,8 +90,10 @@ suite('Task 111: проверяемые стороны и прямой марш�
 			assert.equal((await record.run(guarded)).records.length,0);
 		}
 		const session=fixture({kind:'bsl',module:{kind:'session'}});
-		assert.equal((await session.run(text)).records.length,0);
+		assert.deepEqual(await session.run(text), { status: 'ready', complete: false, records: [], providers: [] });
+		assert.deepEqual(session.reads, { flags:0, properties:0, form:0, methods:0, owner:0, members:0 });
 		assert.equal((await session.run(guarded)).records.length,1);
+		assert.equal(session.reads.methods, 1);
 		assert.equal((await fixture({kind:'bsl',module:{kind:'service'}}).run(text)).records.length,1);
 	});
 	test('A7/A8: actual BSP flags permit same-side; signatures and declarations resolved once per provider',async()=>{

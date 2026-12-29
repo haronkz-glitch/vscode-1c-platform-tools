@@ -159,6 +159,22 @@ suite('Task 113: адресные факты и реальные пользов�
 		assert.ok(!('arguments' in omitted) && !('flowArguments' in omitted));
 	});
 
+	test('F5/F7: только вызов, занимающий всю правую часть, получает оператор присваивания', async () => {
+		const { calls } = harness(method('F(); X = F(); Y = Wrap(F());'));
+		const result = await calls({ resolve: 'direct', flow: {} });
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.records.map(r => [r.calleeName, r.statement?.target.name]), [
+			['F', undefined], ['F', 'X'], ['Wrap', 'Y'], ['F', undefined],
+		]);
+	});
+
+	test('F5/F7: отсутствие экспорта после чтения поставщика сохраняет неполноту и версию модуля', async () => {
+		const h = harness(method('A = Service.Fetch("X", K);'));
+		const result = await h.calls({ resolve: 'direct', flow: {}, filter: { calleeKinds: ['commonModule'] } });
+		assert.deepEqual(h.counts(), [1, 1, 0, 1]);
+		assert.deepEqual(result, { status: 'ready', uri, sourceVersion: 'v', complete: false, records: [], providers: [] });
+	});
+
 	test('F5/F7 generic names and nonstandard argument positions; filter before I/O',async()=>{
 		const procedure='Function Fetch(X,Y,Z=False) Export\nEndFunction';
 		const selection={resolve:'direct',filter:{calleeNames:['Fetch'],receiverNames:['Service']},argumentIndexes:[0,1],flow:{
@@ -219,6 +235,20 @@ suite('Task 113: адресные факты и реальные пользов�
 		const counts=harness(method(init+Array.from({length:100},(_,i)=>call(i%2?'A':'B',i%2?'Code':'Name')).join('\n')));
 		await counts.script(a);assert.deepEqual(counts.counts(),[1,1,1,1]);
 	});
+	test('Порядок операторов и конструкций в теле и итоги после узкого отбора controlFlow', async () => {
+		const { ix, flow } = harness(method('A(); If X Then C(); EndIf; While Y Do D(); EndDo; Try E(); Except F(); EndTry; B();'));
+		assert.deepEqual(ix.byBody.get(0)?.map(e => [
+			'construct' in e ? ix.bodies[e.construct].kind : ix.ts[e.from].text, e.ordinal,
+		]), [['A', 0], ['if', 1], ['while', 2], ['try', 3], ['B', 4]]);
+		const loop = await flow({ section: 'controlFlow', filter: { kinds: ['while'] } });
+		assert.ok(loop.status === 'ready' && loop.section === 'controlFlow');
+		assert.deepEqual(loop.records.map(r => r.kind), ['while']);
+		const all = await flow({ section: 'controlFlow' });
+		assert.ok(all.status === 'ready' && all.section === 'controlFlow');
+		assert.deepEqual(all.records.map(r => [r.kind, r.bodyOperatorCount]), [['if', 1], ['while', 1], ['try', 2]]);
+		assert.strictEqual(loop.records[0], all.records[1]);
+	});
+
 	test('F4/F7/B2: directions, selected row sources, direct calls inside RHS, before/read only',async()=>{
 		const text=method('Var Local;\nLocal=Table.Total();\nTable.Add().Field=2;\nFor Each Row In Table Do\n'+
 			'If Row.Field < 10 Then\nRow.Field=10;\nEndIf;\nRow.After=1;\nIf Flag Then\nEscape(Row);\nEndIf;\nRow.Field=0;\nEndDo;', 'Procedure Work(Cancel)');
@@ -440,7 +470,7 @@ suite('Task 122: общее окончание ветвей Если', () => {
 		const body = condition(pair), good = method(body, 'Procedure Good()');
 		for (const bad of [
 			'~Here:\n' + body, 'Goto ~Here;\n' + body, '#Если Сервер Тогда\nX();\n#КонецЕсли\n' + body,
-			'A() B();\n' + body, condition('#Region Part\nX();\n#EndRegion\n' + pair),
+			body + '\nA() B();\n' + body, condition('#Region Part\nX();\n#EndRegion\n' + pair),
 			condition('&AtServer\n' + pair), condition('Var A;\n' + pair), condition('Перем А;\n' + pair),
 		]) {
 			const first = method(bad, 'Procedure Bad()');

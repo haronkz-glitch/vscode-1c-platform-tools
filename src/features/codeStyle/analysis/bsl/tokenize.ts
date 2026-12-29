@@ -28,15 +28,16 @@ export function tokenize(lines: readonly string[], checkCancellation: () => void
 	let inString = false;
 	let previousText: string | undefined;
 
-	function emit(kind: BslToken['kind'], line: number, start: number, end: number) {
-		const text = lines[line].slice(start, end);
+	function emit(kind: BslToken['kind'], line: number, start: number, end: number, text = lines[line].slice(start, end)) {
 		const keyword = kind === 'word' && previousText !== '.' && previousText !== '~' ? keywords.get(text.toLowerCase()) : undefined;
 		const range = { start: { line, character: start }, end: { line, character: end } };
 		if (kind === 'comment') {
 			tokens.push({ kind, text, range });
 			return;
 		}
-		const token = { kind, text, range, codeIndex: codeTokens.length, ...(keyword && { keyword }) };
+		const token = keyword
+			? { kind, text, range, codeIndex: codeTokens.length, keyword }
+			: { kind, text, range, codeIndex: codeTokens.length };
 		tokens.push(token);
 		codeTokens.push(token);
 		previousText = text;
@@ -85,7 +86,7 @@ export function tokenize(lines: readonly string[], checkCancellation: () => void
 				}
 				lexeme.lastIndex = end;
 			} else {
-				emit(match[1] ? 'word' : 'symbol', line, match.index, lexeme.lastIndex);
+				emit(match[1] ? 'word' : 'symbol', line, match.index, lexeme.lastIndex, text);
 			}
 		}
 	}
