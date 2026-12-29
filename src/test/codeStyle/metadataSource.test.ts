@@ -53,7 +53,7 @@ import * as roleRightsSource from '../../features/codeStyle/sources/metadata/rig
 import { CodeStyleEngine, createConfigurationCache } from '../../features/codeStyle/execution/engine';
 import { fixturePath } from '../fixtures/helpers/fixturePath';
 import { createMockExtensionContext } from '../fixtures/mocks/vscodeMocks';
-import { withFacts, environment, type Environment, rule, effective, token, deferred, within } from './helpers';
+import { withFacts, environment, type Environment, rule, effective, token, deferred, within, finishCleanups } from './helpers';
 import type { ConfigurationProperties, MetadataProperties } from '../../features/codeStyle/contracts/targets';
 import type { MetadataSourceDto, ProjectMetadataTreeDto } from '../../features/metadata/metadataTreeService';
 async function isolatedProvider(e: Environment, inventory?: typeof treeInventory) {
@@ -595,19 +595,20 @@ suite('Code Style: метаданные', () => {
 			'../../shared/sourcePaths': sourcePaths, './mdSparrowCache': cache,
 			'./mdSparrowParams': runner,
 		});
+		const diskFs = {
+			...fs,
+			readdir(directory: string, options?: { withFileTypes?: boolean }) {
+				if (options?.withFileTypes && identity.keyOfPath(directory) === identity.keyOfPath(e.dir)) { walks.push([]); }
+				return options?.withFileTypes ? fs.readdir(directory, { withFileTypes: true }) : fs.readdir(directory);
+			},
+			stat(file: string, options?: { bigint?: boolean }) {
+				if (options?.bigint) { walks.at(-1)?.push(identity.keyOfPath(file)); }
+				return fs.stat(file, options);
+			},
+		};
 		const disk = await loadSubject<typeof import('../../features/codeStyle/sources/metadata/treeDisk')>('sources/metadata/treeDisk.ts', {
 			'node:path': path, 'node:fs': { renameSync }, 'node:crypto': { randomUUID, createHash },
-			'node:fs/promises': {
-				...fs,
-				readdir(directory: string, options?: { withFileTypes?: boolean }) {
-					if (options?.withFileTypes && identity.keyOfPath(directory) === identity.keyOfPath(e.dir)) { walks.push([]); }
-					return options?.withFileTypes ? fs.readdir(directory, { withFileTypes: true }) : fs.readdir(directory);
-				},
-				stat(file: string, options?: { bigint?: boolean }) {
-					if (options?.bigint) { walks.at(-1)?.push(identity.keyOfPath(file)); }
-					return fs.stat(file, options);
-				},
-			},
+			'node:fs/promises': diskFs,
 			'../../../../shared/fileVersion': { fileStatVersion }, '../../core/identity': identity,
 		});
 		const inventory = await loadSubject<typeof treeInventory>('sources/metadata/metadataTreeInventory.ts', {
@@ -617,10 +618,54 @@ suite('Code Style: метаданные', () => {
 			'./metadataReads': { runtimeSettings: () => settings }, './treeDisk': disk,
 		});
 		const { provider } = await isolatedProvider(e, inventory);
-		return { provider, service, inventory, context, options, walks, calls, runtimeRoots, bootstrap, runner, repairs: () => repairs,
+		return { provider, service, inventory, context, options, walks, calls, runtimeRoots, bootstrap, runner, diskFs, repairs: () => repairs,
 			setRuntime: (tag: string) => { releaseTag = tag; }, setSupport: (value: boolean) => { support = value; },
 			setSettings: (value: string) => { settings = value; } };
 	}
+
+	test('#138: отказ stat второго XML завершает инвентаризацию до ответа первого', async () => {
+		const first = path.join(e.dir, 'Configuration.xml');
+		const second = await e.write('Denied.xml');
+		const { provider, context, diskFs } = await treeProvider();
+		const { readdir, stat } = diskFs;
+		const started = deferred<void>(), resume = deferred<void>();
+		let held: ReturnType<typeof stat> | undefined;
+		diskFs.readdir = (directory, options) => {
+			if (!options?.withFileTypes || directory !== e.dir) { return readdir(directory, options); }
+			return fs.readdir(directory, { withFileTypes: true }).then(entries => entries.sort((a, b) => a.name.localeCompare(b.name)));
+		};
+		diskFs.stat = (file, options) => {
+			if (file === first) {
+				started.resolve();
+				held = stat(file, options).then(async value => { await resume.promise; return value; });
+				return held;
+			}
+			if (file === second) { return Promise.reject(Object.assign(new Error('EACCES Denied.xml'), { code: 'EACCES' })); }
+			return stat(file, options);
+		};
+		let pending: ReturnType<typeof provider.enumerate> | undefined;
+		const errors: unknown[] = [];
+		try {
+			pending = provider.enumerate(e.project, {}, token);
+			const [, result] = await within(Promise.all([started.promise, pending]));
+			assert.strictEqual(result.complete, false);
+			assert.deepStrictEqual(result.targets, []);
+			assert.deepStrictEqual(result.errors.map(error => [error.code, error.sourceKey]), [['metadataTreeFailed', e.target.sourceKey]]);
+			assert.match(result.errors[0].message, /EACCES Denied\.xml/);
+			const cacheDir = path.join(context.storageUri!.fsPath, 'code-style', 'metadata-inventory');
+			assert.deepStrictEqual(await fs.readdir(cacheDir), ['empty-source-directory']);
+		} catch (error) {
+			errors.push(error);
+		} finally {
+			resume.resolve();
+			await finishCleanups(errors, [
+				() => Promise.allSettled([pending]),
+				() => held,
+				() => Object.assign(diskFs, { readdir, stat }),
+				() => provider.reads.dispose(),
+			]);
+		}
+	});
 
 	test('#71: повторное перечисление обновляет физический состав в том же проекте', async () => {
 		const { provider, walks } = await treeProvider(async () => h.tree);
@@ -1129,7 +1174,7 @@ suite('Code Style: метаданные', () => {
 			}
 		}
 	});
-	for (const change of ['file', 'generation', 'support', 'runtime settings', 'cancel'] as const) {
+	for (const change of ['file', 'new XML', 'generation', 'support', 'runtime settings', 'cancel'] as const) {
 		test(`#88: позднее дерево не публикуется и не записывается, ${change}`, async () => {
 			const started = deferred<void>(), resume = deferred<void>();
 			const cancelled = new vscode.CancellationTokenSource();
@@ -1151,21 +1196,29 @@ suite('Code Style: метаданные', () => {
 			const read = () => inventory.readMetadataTreeInventory(context, e.project, scope, token);
 			const readNeighbor = () => inventory.readMetadataTreeInventory(context, adjacent.project, neighborScope, token);
 			let current = true;
+			let settled: Promise<unknown> | undefined;
+			let freshRead: ReturnType<typeof read> | undefined;
 			try {
 				const neighbor = await readNeighbor();
 				const late = inventory.readMetadataTreeInventory(context, e.project, scope, cancelled.token, () => {
 					if (!current) { throw new inventory.MetadataTreeChangedError(); }
 				});
-				const rejection = assert.rejects(late, change === 'cancel' ? vscode.CancellationError : inventory.MetadataTreeChangedError);
+				settled = Promise.allSettled([late]);
 				await within(started.promise);
 				if (change === 'file') { await fs.appendFile(path.join(e.dir, 'Configuration.xml'), '\n'); }
+				const added = change === 'new XML' ? await e.write('CommonModules/Extra.xml') : undefined;
 				if (change === 'generation') { current = false; }
 				if (change === 'support') { fixture.setSupport(true); }
 				if (change === 'runtime settings') { fixture.setSettings('changed'); }
 				if (change === 'cancel') { cancelled.cancel(); }
-				assert.deepStrictEqual((await read()).tree, h.tree);
+				freshRead = read();
+				const fresh = await within(freshRead);
+				assert.deepStrictEqual(fresh.tree, h.tree);
+				if (added) {
+					assert.strictEqual(fresh.versions.get(identity.keyOfPath(added)), fileStatVersion(await fs.stat(added, { bigint: true })));
+				}
 				resume.resolve();
-				await rejection;
+				await assert.rejects(late, change === 'cancel' ? vscode.CancellationError : inventory.MetadataTreeChangedError);
 				assert.deepStrictEqual((await read()).tree, h.tree);
 				fixture.setSupport(false);
 				fixture.setSettings('initial');
@@ -1173,6 +1226,7 @@ suite('Code Style: метаданные', () => {
 				assert.equal(calls.length, 3);
 			} finally {
 				resume.resolve();
+				await Promise.allSettled([settled, freshRead]);
 				cancelled.dispose();
 				await adjacent.cleanup();
 			}
@@ -1263,6 +1317,14 @@ suite('Code Style: метаданные', () => {
 		const first = await scoped();
 		assert.deepStrictEqual(first.tree, scopedTree);
 		assert.deepStrictEqual([...first.versions.keys()], [identity.keyOfPath(source.entry)]);
+		const route = JSON.stringify([project.key, identity.keyOfPath(project.root), identity.keyOfPath(extension), undefined, [source.key]]);
+		const version = fileStatVersion(await fs.stat(source.entry, { bigint: true }));
+		const expected = createHash('sha256').update(['v4', route, 'test', 'поддержка:false', JSON.stringify(calls[2]),
+			'extensions/Экспорт/Configuration.xml|' + version].join('\n')).digest('hex');
+		const file = path.join(context.storageUri!.fsPath, 'code-style', 'metadata-inventory', identity.stableHash(route) + '.json');
+		const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+		assert.strictEqual(saved.version, 4);
+		assert.strictEqual(saved.fingerprint, expected);
 		assert.equal(runtimeRoots[2], e.root);
 		assert.equal(options[2].cwd, e.root);
 		assert.equal(calls[2].projectRoot, extension);
@@ -1315,19 +1377,18 @@ suite('Code Style: метаданные', () => {
 		const excludedRoot = path.join(e.dir, 'Subproject');
 		const project = { ...e.project, excludedRoots: [excludedRoot], layout: { ...e.project.layout,
 			extensions: [{ dir: nested, name: 'Nested', format: 'designer' as const, isExtension: true }] } };
-		const fileNames = ['Nested/Configuration.xml', 'Nested/Forms/Allowed.FORM', 'Forms/Allowed.XML', 'Forms/Ignore.txt',
+		const fileNames = ['Nested/Configuration.xml', 'Nested/Forms/Allowed.FORM', 'Forms/Allowed.XML', 'Forms/Ignore.txt', 'Forms/Blocked.txt',
 			'Forms/Named/Hidden.xml', 'Forms/Blocked.Xml', 'Forms/.hidden/Hidden.xml', 'Subproject/Hidden.xml'];
 		for (const name of fileNames) { await e.write(name, '<fixture/>'); }
 		const included = ['Configuration.xml', 'CommonModules/Test.xml', 'Nested/Configuration.xml', 'Nested/Forms/Allowed.FORM', 'Forms/Allowed.XML'];
-		const excluded = ['Nested', 'Forms/Named', 'Forms/Blocked.Xml', 'Forms/.hidden', 'Subproject'];
-		const directories = mock.method(sourcePlatform, 'directories', () => new Set(process.platform === 'win32'
-			? ['named', 'configuration/forms/blocked.xml'] : ['Named', 'configuration/Forms/Blocked.Xml']));
+		const excluded = ['Nested', 'Forms/Named', 'Forms/Blocked.Xml', 'Forms/Blocked.txt', 'Forms/.hidden', 'Subproject'];
+		const names = ['Named', 'configuration/Forms/Blocked.Xml', 'configuration/Forms/Blocked.txt'];
+		const directories = mock.method(sourcePlatform, 'directories', () => new Set(names.map(name => process.platform === 'win32' ? name.toLowerCase() : name)));
 		try {
 			const { paths } = inputs.sourceInputs(project);
 			const [anchor] = paths.roots;
 			const route = { anchor, roots: [...paths.roots] };
 			const reference = await scopes.treeScope(project, route, paths);
-			const scope = await scopes.treeScope(project, route, paths);
 			const owner = mock.method(paths, 'sourceForPathKey');
 			const fullPath = mock.method(paths, 'excludedDirectory');
 			const expected = new Map<string, string>();
@@ -1346,12 +1407,13 @@ suite('Code Style: метаданные', () => {
 			const referenceCounts = [owner.mock.callCount(), fullPath.mock.callCount()];
 			const runtime = { java: 'unused', jarPath: 'unused.jar', javaVersion: 25, releaseTag: 'fixture' };
 			let reads = 0;
-			const load = () => readTreeDisk({ storage: e.root, support: true, check() {}, runtime: async () => runtime,
+			const load = (scope: scopes.MetadataTreeScope) => readTreeDisk({ storage: e.root, support: true, check() {}, runtime: async () => runtime,
 				read: async () => { reads++; return { tree: h.tree, runtime }; } }, project, scope, token);
 			for (const [pass, traversals] of [['cold', 2], ['cached', 1]] as const) {
+				const scope = await scopes.treeScope(project, route, paths);
 				owner.mock.resetCalls();
 				fullPath.mock.resetCalls();
-				const result = await load();
+				const result = await load(scope);
 				assert.deepStrictEqual(result.tree, h.tree, pass);
 				assert.deepStrictEqual(result.versions, expected, pass);
 				assert.deepStrictEqual(scope.excluded, reference.excluded, pass);
@@ -1361,8 +1423,8 @@ suite('Code Style: метаданные', () => {
 				assert.ok(owner.mock.callCount() < referenceCounts[0] * traversals && fullPath.mock.callCount() < referenceCounts[1] * traversals);
 			}
 			const missing = path.join(nested, 'Forms', 'Missing.XML');
-			assert.strictEqual(scope.includes(nested, missing), true);
-			assert.strictEqual(scope.includes(e.dir, missing), false);
+			assert.strictEqual(reference.includes(nested, missing), true);
+			assert.strictEqual(reference.includes(e.dir, missing), false);
 		} finally { directories.mock.restore(); }
 	});
 	test('0030: ошибки дерева, unsupported и поздняя отмена не становятся пустым успехом', async () => {

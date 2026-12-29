@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { renameSync } from 'node:fs';
+import { renameSync, type Dirent } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import type * as vscode from 'vscode';
@@ -91,21 +91,26 @@ export async function readTreeDisk(environment: {
 		const lines: string[] = [];
 		await Promise.all(scope.roots.map(async dir => {
 			const pending = [dir];
+			function* fileVersions(directory: string, entries: readonly Dirent[]) {
+				const { childKey, relativePrefix } = scope.walkChildren(dir, directory);
+				for (const entry of entries) {
+					const key = childKey(entry.name);
+					if (key === undefined) { continue; }
+					if (entry.isDirectory()) { pending.push(path.join(directory, entry.name)); continue; }
+					if (!entry.isFile() || !extensions.has(path.extname(entry.name).toLowerCase())) { continue; }
+					const file = path.join(directory, entry.name);
+					yield fs.stat(file, { bigint: true }).then(stat => {
+						const version = fileStatVersion(stat);
+						versions?.set(key, version);
+						lines.push(relativePrefix + entry.name + '|' + version);
+					});
+				}
+			}
 			while (pending.length) {
 				check();
 				await Promise.all(pending.splice(0, 32).map(async directory => {
 					const entries = await fs.readdir(directory, { withFileTypes: true });
-					const childKey = scope.walkChildren(dir, directory);
-					await Promise.all(entries.map(async entry => {
-						const key = childKey(entry.name);
-						if (key === undefined) { return; }
-						if (entry.isDirectory()) { pending.push(path.join(directory, entry.name)); return; }
-						if (!entry.isFile() || !extensions.has(path.extname(entry.name).toLowerCase())) { return; }
-						const file = path.join(directory, entry.name);
-						const version = fileStatVersion(await fs.stat(file, { bigint: true }));
-						versions?.set(key, version);
-						lines.push(path.relative(root, file).split(path.sep).join('/') + '|' + version);
-					}));
+					await Promise.all(fileVersions(directory, entries));
 				}));
 			}
 		}));

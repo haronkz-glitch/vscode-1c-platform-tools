@@ -32,7 +32,10 @@ export interface MetadataTreeScope {
 	readonly dirs: { cf?: string; cfeDirs: string[]; epfDirs: string[]; erfDirs: string[] };
 	readonly excluded: ReadonlySet<string>;
 	includes(root: string, file: string): boolean;
-	walkChildren(root: string, directory: string): (name: string) => string | undefined;
+	walkChildren(root: string, directory: string): {
+		readonly relativePrefix: string;
+		childKey(name: string): string | undefined;
+	};
 	validate(): void;
 }
 

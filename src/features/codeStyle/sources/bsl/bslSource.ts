@@ -1,6 +1,5 @@
 import * as fs from 'node:fs/promises';
 import { diskVersion, sourceInputs } from '../freshness/inputs';
-import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { stableHash, stableHashParts, targetCompare, targetKeyOf, targetKeyOfPathKey } from '../../core/identity';
 import { bslSourceVersion, readSnapshotText, SourceDataError } from '../../core/sourceVersion';
@@ -104,7 +103,7 @@ export class BslSourceProvider extends BslMetadata implements SourceProvider {
 				complete = false;
 			}
 		} else {
-			const allows = paths.walkChildren();
+			const walkChildren = paths.walkChildren();
 			let batch: TargetDescriptor[] = [];
 			for (const source of roots) {
 				if (token.isCancellationRequested) { complete = false; break; }
@@ -115,13 +114,23 @@ export class BslSourceProvider extends BslMetadata implements SourceProvider {
 					let entries: import('node:fs').Dirent[];
 					try { entries = await fs.readdir(directory, { withFileTypes: true }); }
 					catch (problem) { error(source.key, 'bslEnumerate', directory, problem); return; }
+					if (token.isCancellationRequested) { complete = false; return; }
+					let count = 0;
+					for (const entry of entries) {
+						if (entry.isDirectory() || entry.isFile() && isBslFile(entry.name)) { entries[count++] = entry; }
+					}
+					entries.length = count;
 					entries.sort((a, b) => a.name.localeCompare(b.name));
+					const children = walkChildren(directory, source);
 					for (const entry of entries) {
 						if (token.isCancellationRequested) { complete = false; return; }
-						if (!entry.isDirectory() && !(entry.isFile() && isBslFile(entry.name))) { continue; }
-						const candidate = paths.resolve(path.join(directory, entry.name), source);
-						if (!allows(candidate.key, entry.name)) { continue; }
-						if (entry.isDirectory()) { yield* walk(candidate.file); continue; }
+						if (entry.isDirectory()) {
+							const child = children.directory(entry.name);
+							if (child) { yield* walk(child); }
+							continue;
+						}
+						const candidate = children.file(entry.name);
+						if (!candidate) { continue; }
 						const target = await add(candidate, false, source);
 						if (!emitBatches || !target) { continue; }
 						batch.push(target);

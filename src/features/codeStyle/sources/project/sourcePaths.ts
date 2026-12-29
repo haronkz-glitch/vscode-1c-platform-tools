@@ -54,7 +54,7 @@ export function sourceForFile(project: ProjectRef, file: string): SourceRef | un
 	return prepareProjectSources(project).sourceForFile(file);
 }
 const segmentKey = (segment: string): string => process.platform === 'win32' ? segment.toLowerCase() : segment;
-
+const admitChild = Symbol('admitChild');
 
 function relativeWithin(relative: string): boolean {
 	return !relative.startsWith('..') && !path.isAbsolute(relative);
@@ -128,11 +128,36 @@ export class PreparedProjectSources {
 		};
 	}
 
-	/** The parent has already passed admission during traversal. */
+	private relativePrefix(directory: string): string {
+		const relative = path.relative(this.project.root, directory).split(path.sep).join('/');
+		return relative ? relative + '/' : '';
+	}
+
+	/** Only for immediate entries of an admitted directory with its confirmed owner. */
 	walkChildren() {
 		const { boundaries, names } = this.walkScope();
-		return (fileKey: string, name: string) => !name.startsWith('.') && !boundaries.has(fileKey) &&
-			!names.has(segmentKey(name)) && !names.has(path.relative(this.project.root, fileKey).split(path.sep).join('/'));
+		return (directory: string, owner: SourceRef) => {
+			let prefix: string | undefined;
+			const allows = (fileKey: string, name: string) => {
+				if (name.startsWith('.') || boundaries.has(fileKey)) { return false; }
+				const nameKey = segmentKey(name);
+				if (names.has(nameKey)) { return false; }
+				prefix ??= segmentKey(this.relativePrefix(directory));
+				return !names.has(prefix + nameKey);
+			};
+			return {
+				directory: (name: string) => {
+					const child = path.join(directory, name);
+					return allows(keyOfPath(child), name) ? child : undefined;
+				},
+				file: (name: string) => {
+					const ref = this.resolve(path.join(directory, name), owner);
+					if (!allows(ref.key, name)) { return undefined; }
+					ref[admitChild]();
+					return ref;
+				},
+			};
+		};
 	}
 
 	/** A child of an admitted directory only needs its name, relative path and any boundary at that entry checked. */
@@ -141,18 +166,19 @@ export class PreparedProjectSources {
 		return (directory: string, owner: string) => {
 			const key = keyOfPath(directory);
 			const keyPrefix = key.endsWith(path.sep) ? key : key + path.sep;
-			const relative = segmentKey(path.relative(this.project.root, directory).split(path.sep).join('/'));
-			const relativePrefix = relative ? relative + '/' : '';
-			return (name: string): string | undefined => {
+			const relativePrefix = this.relativePrefix(directory);
+			const prefix = segmentKey(relativePrefix);
+			const childKey = (name: string): string | undefined => {
 				const nameKey = segmentKey(name);
-				const childKey = keyPrefix + nameKey;
-				if (nameKey.startsWith('.') || names.has(nameKey) || names.has(relativePrefix + nameKey) ||
-					boundaries.has(childKey) && this.sourceForPathKey(childKey)?.key !== owner) {
-					excluded.add(childKey);
+				const fileKey = keyPrefix + nameKey;
+				if (nameKey.startsWith('.') || names.has(nameKey) || names.has(prefix + nameKey) ||
+					boundaries.has(fileKey) && this.sourceForPathKey(fileKey)?.key !== owner) {
+					excluded.add(fileKey);
 					return undefined;
 				}
-				return childKey;
+				return fileKey;
 			};
+			return { relativePrefix, childKey };
 		};
 	}
 
@@ -184,6 +210,10 @@ export class ResolvedSourcePath {
 
 	get excluded(): boolean {
 		return this.isExcluded ??= this.paths.excludedDirectory(this.file);
+	}
+
+	[admitChild](): void {
+		this.isExcluded = false;
 	}
 
 	admit(expected?: string): SourceRef {
