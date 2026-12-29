@@ -89,11 +89,19 @@ suite('Code Style: общая структурная модель BSL', () => {
 				['comment', '// метод'], ['preprocessor', '#Область Demo'], ['preprocessor', '#КонецОбласти'],
 			]);
 			assert.equal(model.tokens[0].range.start.character, 2);
+			let index = 0;
 			for (const token of model.tokens) {
+				if (token.kind === 'comment') {
+					assert.ok(!Object.hasOwn(token, 'codeIndex'));
+				} else {
+					assert.equal(token.codeIndex, index);
+					assert.strictEqual(token, model.codeTokens[index++]);
+				}
 				const { start, end } = token.range;
 				assert.equal(start.line, end.line);
 				assert.equal(model.lines[start.line].slice(start.character, end.character), token.text);
 			}
+			assert.equal(index, model.codeTokens.length);
 			assertDeepFrozen(model);
 		}
 	});
@@ -104,13 +112,23 @@ suite('Code Style: общая структурная модель BSL', () => {
 	});
 
 	test('Причины пропуска представляют весь модуль, пустой модуль пригоден для анализа', () => {
-		assert.deepEqual(modelOf('').bodies, []);
+		for (const text of ['', 'X = 1;']) {
+			const { bodies, tokens, codeTokens } = modelOf(text);
+			assert.deepEqual(bodies, []);
+			assert.ok(Object.isFrozen(tokens) && Object.isFrozen(codeTokens));
+			assert.notStrictEqual(tokens, codeTokens);
+			assert.equal(tokens.length, text ? 4 : 0);
+			assert.equal(codeTokens.length, tokens.length);
+			tokens.forEach((token, i) => assert.strictEqual(token, codeTokens[i]));
+		}
 		assert.deepEqual(modelOf('#Unknown Directive').bodies, []);
 		for (const [text, reason] of [
 			['A = "незакрытая', 'incomplete'], ["D = '2012", 'incomplete'], ['Function F()', 'incomplete'],
 			['Procedure ()\nEndProcedure', 'incomplete'], ['Функция Если()\nКонецФункции', 'incomplete'],
 			['If A(B Then', 'incomplete'], ['If A; Then', 'incomplete'], ['#If X Then', 'incomplete'],
 			['If X Then\nEndDo', 'ambiguous-structure'], ['Try\nEndTry', 'ambiguous-structure'],
+			['EndIf;', 'ambiguous-structure'], ['EndIf;\nX = "open', 'incomplete'],
+			['If X Then\nProcedure P()\nEndProcedure\nEndIf;', 'ambiguous-structure'],
 			['Try\nExcept\nExcept\nEndTry', 'ambiguous-structure'],
 			['If X Then\nElse\nElsIf Y Then\nEndIf', 'ambiguous-structure'],
 			['Procedure F()\nProcedure G()\nEndProcedure\nEndProcedure', 'ambiguous-structure'],

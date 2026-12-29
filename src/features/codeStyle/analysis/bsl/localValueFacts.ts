@@ -8,16 +8,6 @@ import type { BslCodeBody } from './types';
 export const lower = (name: string) => name.toLowerCase();
 export const isName = (name: string) => /^[_\p{L}][\p{L}\p{M}\p{N}_]*$/u.test(name);
 const localKey = (method: string, name: string) => method + ':' + name;
-export const bodyIdFor = (ix: FlowIndex, body: BslCodeBody) => ix.bodyByToken[body.headerStart.codeIndex];
-export function localExceptionBody(ix: FlowIndex, body: number, check: () => void): boolean {
-	if (ix.inTry[body]) { return true; }
-	// Except is a sibling branch of Try, not a descendant in the BSL body model.
-	for (let current: number | null = body; current !== null; current = ix.bodies[current].parentIndex) {
-		check();
-		if (ix.bodies[current].kind === 'except') { return true; }
-	}
-	return false;
-}
 export const rangeFor = (ix: FlowIndex, from: number, end: number): RangeDto => ({ start: ix.ts[from].range.start, end: ix.ts[end - 1].range.end });
 export const statementRange = (ix: FlowIndex, st: FlowStatement) => rangeFor(ix, st.from, st.end + Number(ix.ts[st.end]?.text === ';'));
 
@@ -399,7 +389,7 @@ export function createLocalValueFacts(ix: FlowIndex, implicitLocal: boolean, che
 				if (name && !op.target.member) { define(name, value, s); }
 				observe(op.target, s, !op.target.member);
 				const count = countReceiver(op.value);
-				if (name && !op.target.member && count && name !== syntax.word(count.at) && paths.has(count.at) && !ix.inLoop[bodyId]) {
+				if (name && !op.target.member && count && name !== syntax.word(count.at) && paths.has(count.at) && ix.loopEntry[bodyId] === undefined) {
 					countReads.add(count.at);
 				}
 				return;
@@ -436,7 +426,7 @@ export function createLocalValueFacts(ix: FlowIndex, implicitLocal: boolean, che
 			if (namePair(syntax.word(from), 'return', 'возврат')) {
 				const e = syntax.expression(from + 1, end), count = e && countReceiver(e);
 				if (count) {
-					observe(count, s); if (paths.has(count.at) && !ix.inLoop[bodyId]) { countReads.add(count.at); }
+					observe(count, s); if (paths.has(count.at) && ix.loopEntry[bodyId] === undefined) { countReads.add(count.at); }
 				}
 				s.values.clear(); return;
 			}
@@ -470,13 +460,14 @@ export function createLocalValueFacts(ix: FlowIndex, implicitLocal: boolean, che
 			}
 		}
 		function walk(body: number, s: State) {
-			if (localExceptionBody(ix,body,check)) { return; }
+			check();
+			if (ix.exceptionContext[body]) { return; }
 			for (const entry of byBody.get(body) ?? []) {
 				check();
 				if ('from' in entry) { applyOperation(entry, s); continue; }
-				const bs = branches.get(entry.construct)!, first = bs[0];
+				const bs = branches.get(entry.construct)!, first = ix.bodies[entry.construct];
 				const loop = syntax.foreach(first);
-				if (loop && !ix.inLoop[body]) {
+				if (loop && ix.loopEntry[body] === undefined) {
 					const iter = binding(loop.iterator, s, true), col = binding(loop.collection, s);
 					const parent = col ? current(col, s) : undefined;
 					observe(loop.collection, s);
@@ -489,20 +480,20 @@ export function createLocalValueFacts(ix: FlowIndex, implicitLocal: boolean, che
 						define(iter, value, next); observe(loop.iterator, next);
 						s.locals.add(iter);
 					}
-					walk(bodyIdFor(ix,first), next);
-				} else if (first.kind === 'if' && bs.length <= 2 && !bs.some(b => b.kind === 'elsif')) {
+					walk(entry.construct, next);
+				} else if (first.kind === 'if' && bs.length <= 2 && !bs.some(id => ix.bodies[id].kind === 'elsif')) {
 					const expr = syntax.expression(first.headerStart.codeIndex + 1, first.headerEnd.codeIndex);
 					if (expr) { observeExpression(expr, s); }
 					const inherit = expr && conditionPure(expr, s);
-					for (const b of bs) { walk(bodyIdFor(ix,b), state(inherit ? s : undefined)); }
+					for (const id of bs) { walk(id, state(inherit ? s : undefined)); }
 				} else {
-					for (const b of bs) { walk(bodyIdFor(ix,b), state()); }
+					for (const id of bs) { walk(id, state()); }
 				}
 				// Never propagate state across a choice, a loop or an exception boundary.
 				s.values.clear(); s.invalid.clear();
 			}
 		}
-		if (!unsafe) { walk(bodyIdFor(ix,method), state()); }
+		if (!unsafe) { walk(method.constructIndex, state()); }
 		function usesAfter(name: string, after: number) {
 			const values = positions.get(lower(name)) ?? [];
 			let lo = 0, hi = values.length;

@@ -163,18 +163,19 @@ export function analyzeBsl(source: DependencySnapshot, cancellation: { readonly 
 	const lines = source.text.split(/\r\n|\r|\n/);
 	const lexical = tokenize(lines, checkCancellation);
 	if (!lexical) { return Object.freeze({ status: 'skipped', reason: 'incomplete' }); }
-	const codeTokens = Object.freeze(lexical.tokens.filter((token): token is BslCodeToken => token.kind !== 'comment'));
-	const bodies = parseBodies(codeTokens, checkCancellation);
+	const bodies = parseBodies(lexical.codeTokens, checkCancellation);
 	if (!Array.isArray(bodies)) { return Object.freeze(bodies); }
 	for (const token of lexical.tokens) {
+		checkCancellation();
 		Object.freeze(token.range.start);
 		Object.freeze(token.range.end);
 		Object.freeze(token.range);
 		Object.freeze(token);
 	}
 	Object.freeze(lexical.tokens);
+	Object.freeze(lexical.codeTokens);
 	return freezeSnapshot({
 		status: 'ready',
-		model: { uri: source.uri, sourceVersion: source.version, text: source.text, lines, ...lexical, codeTokens, bodies },
+		model: { uri: source.uri, sourceVersion: source.version, text: source.text, lines, ...lexical, bodies },
 	});
 }

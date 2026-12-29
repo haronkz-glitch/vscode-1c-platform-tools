@@ -1,8 +1,7 @@
 import type { BslBranchTailFact } from '../../contracts/bslFlow';
 import { methodKey, type FlowIndex } from './flowIndex';
-import { bodyIdFor, lower, rangeFor } from './localValueFacts';
+import { lower, rangeFor } from './localValueFacts';
 import type { FlowStatement } from './statementLayout';
-import type { BslCodeBody } from './types';
 
 function sameStatement(ix: FlowIndex, a: FlowStatement, b: FlowStatement, check: () => void): boolean {
 	if (a.end - a.from !== b.end - b.from) { return false; }
@@ -15,22 +14,18 @@ function sameStatement(ix: FlowIndex, a: FlowStatement, b: FlowStatement, check:
 	return true;
 }
 
-function commonTail(ix: FlowIndex, branches: readonly BslCodeBody[], check: () => void) {
-	const entries = branches.map(branch => {
-		check();
-		return ix.byBody.get(bodyIdFor(ix, branch)) ?? [];
-	});
+function commonTail(ix: FlowIndex, branches: readonly number[], check: () => void) {
 	// Keep child constructs in place so that a match cannot cross one.
-	function statement(branch: number, offset: number) {
+	function statement(bodyId: number, offset: number) {
 		check();
-		const entry = entries[branch].at(-1 - offset);
+		const entry = ix.byBody.get(bodyId)?.at(-1 - offset);
 		return entry && 'from' in entry ? entry : undefined;
 	}
 	function matches(offset: number): boolean {
-		const first = statement(0, offset);
+		const first = statement(branches[0], offset);
 		if (!first) { return false; }
-		for (let i = 1; i < entries.length; i++) {
-			const other = statement(i, offset);
+		for (let i = 1; i < branches.length; i++) {
+			const other = statement(branches[i], offset);
 			if (!other || !sameStatement(ix, first, other, check)) { return false; }
 		}
 		return true;
@@ -38,43 +33,56 @@ function commonTail(ix: FlowIndex, branches: readonly BslCodeBody[], check: () =
 	let operatorCount = 0;
 	while (matches(operatorCount)) { operatorCount++; }
 	if (!operatorCount) { return; }
-	const branchRanges = entries.map((_, i) =>
-		rangeFor(ix, statement(i, operatorCount - 1)!.from, statement(i, 0)!.end));
+	const branchRanges = branches.map(id =>
+		rangeFor(ix, statement(id, operatorCount - 1)!.from, statement(id, 0)!.end));
 	return { operatorCount, branchRanges };
 }
 
 export function branchTails(ix: FlowIndex, check: () => void): BslBranchTailFact[] {
 	check();
-	const { ts, bodies } = ix;
-	// Prefix counts cover nested exits and barriers without walking each subtree again.
-	const exits = new Uint32Array(ts.length + 1), barriers = new Uint32Array(ts.length + 1);
-	for (let i = 0; i < ts.length; i++) {
-		check();
-		const t = ts[i];
-		const exit = t.kind === 'word' && ix.startStatement.has(i)
-			&& /^(?:возврат|return|прервать|break|продолжить|continue|вызватьисключение|raise)$/iu.test(t.text);
-		const barrier = t.kind === 'preprocessor' || t.kind === 'annotation'
-			|| (t.kind === 'word' && ts[i - 1]?.text !== '.' && /^(?:перем|var)$/iu.test(t.text));
-		exits[i + 1] = exits[i] + Number(exit);
-		barriers[i + 1] = barriers[i] + Number(barrier);
+	const { ts, bodies, layout: { statements } } = ix;
+	// Starts increase, but nested intervals may end earlier. Leave each cursor on the first match.
+	let token = 0, statement = 0;
+	function hasBarrier(from: number, end: number): boolean {
+		for (token = Math.max(token, from); token < end; token++) {
+			check();
+			const t = ts[token];
+			if (t.kind === 'preprocessor' || t.kind === 'annotation'
+				|| (t.kind === 'word' && ts[token - 1]?.text !== '.' && /^(?:перем|var)$/iu.test(t.text))) { return true; }
+		}
+		return false;
+	}
+	function hasExit(from: number, end: number): boolean {
+		for (; statement < statements.length; statement++) {
+			check();
+			const start = statements[statement].from;
+			if (start >= end) { break; }
+			if (start < from) { continue; }
+			const t = ts[start];
+			if (t.kind === 'word' && /^(?:возврат|return|прервать|break|продолжить|continue|вызватьисключение|raise)$/iu.test(t.text)) { return true; }
+		}
+		return false;
 	}
 
 	const result: BslBranchTailFact[] = [];
 	for (const [id, first] of bodies.entries()) {
 		check();
 		if (first.kind !== 'if' || !ix.usable(ix.owners[id])) { continue; }
-		const branches = ix.branches.get(first.constructIndex), last = branches?.at(-1);
-		if (!branches || branches[0] !== first || last?.kind !== 'else') { continue; }
-		if (branches.some((branch, i) => {
+		const branches = ix.branches.get(first.constructIndex);
+		if (!branches || branches[0] !== id) { continue; }
+		const last = bodies[branches.at(-1)!];
+		if (last.kind !== 'else' || branches.some((bodyId, i) => {
 			check();
+			const branch = bodies[bodyId];
 			return branch.parentIndex !== first.parentIndex || (i > 0 && i < branches.length - 1 && branch.kind !== 'elsif');
 		})) { continue; }
 		const from = first.headerStart.codeIndex, end = last.boundary.codeIndex + 1;
-		if (barriers[end] !== barriers[from]) { continue; }
+		if (hasBarrier(from, end)) { continue; }
+		const hasExplicitExit = hasExit(from, end);
 		const tail = commonTail(ix, branches, check);
 		if (tail) {
 			result.push({ methodKey: methodKey(ix.owners[id]), keywordRange: first.headerStart.range,
-				...tail, hasExplicitExit: exits[end] !== exits[from] });
+				...tail, hasExplicitExit });
 		}
 	}
 	return result;

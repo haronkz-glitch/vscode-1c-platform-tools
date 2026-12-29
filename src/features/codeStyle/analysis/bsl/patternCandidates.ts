@@ -1,8 +1,7 @@
 import type { BslLocalOperation, BslLocalPatternsSelection } from '../../contracts/bslFlow';
 import type { FlowIndex, Method } from './flowIndex';
-import { bodyIdFor, localExceptionBody, localSyntax, lower, type ExprSpan, type LocalPathSpan, type SimpleSpan } from './localValueFacts';
+import { localSyntax, lower, type ExprSpan, type LocalPathSpan, type SimpleSpan } from './localValueFacts';
 import type { FlowStatement } from './statementLayout';
-import type { BslCodeBody } from './types';
 
 export type IfSpan = { kind: 'if'; condition: ExprSpan; then: SimpleSpan[]; otherwise?: SimpleSpan[]; end: number; from: number };
 export type OperationSpan = SimpleSpan | IfSpan;
@@ -40,7 +39,7 @@ export function scopeOf(shape: PatternSpan, check: () => void) {
 type Match = { shape: PatternSpan; scope: ReturnType<typeof scopeOf> };
 type Candidate = { bodyId: number; index: number; matches?: Match[] } & (
 	| { kind: 'assignmentRun'; end: number }
-	| { kind: 'foreach' | 'if'; branches: BslCodeBody[] }
+	| { kind: 'foreach' | 'if'; branches: readonly number[] }
 );
 
 /** Keep immediate-body order across kinds, independent of the first consumer's selection. */
@@ -52,7 +51,7 @@ function indexPatterns(ix: FlowIndex, check: () => void) {
 	}
 	for (const [bodyId, entries] of ix.byBody) {
 		check();
-		if (!ix.usable(ix.owners[bodyId]) || localExceptionBody(ix, bodyId, check)) { continue; }
+		if (!ix.usable(ix.owners[bodyId]) || ix.exceptionContext[bodyId]) { continue; }
 		let start = -1;
 		for (let index = 0; index <= entries.length; index++) {
 			check();
@@ -63,9 +62,10 @@ function indexPatterns(ix: FlowIndex, check: () => void) {
 			}
 			if (start >= 0 && index - start >= 2) { candidates.push({ kind: 'assignmentRun', bodyId, index: start, end: index }); }
 			start = -1;
-			if (!entry || 'from' in entry || ix.inLoop[bodyId]) { continue; }
-			const branches = ix.branches.get(entry.construct)!, first = branches[0];
+			if (!entry || 'from' in entry || ix.loopEntry[bodyId] !== undefined) { continue; }
+			const first = ix.bodies[entry.construct];
 			if (first.kind === 'if' || first.kind === 'for') {
+				const branches = ix.branches.get(entry.construct)!;
 				candidates.push({ kind: first.kind === 'if' ? 'if' : 'foreach', bodyId, index, branches });
 			}
 		}
@@ -73,19 +73,20 @@ function indexPatterns(ix: FlowIndex, check: () => void) {
 
 	const syntax = localSyntax(ix, check);
 	const adjacent = (previous: FlowStatement, next: number) => previous.end + Number(ix.ts[previous.end]?.text === ';') === next;
-	function simpleBody(body: BslCodeBody): SimpleSpan[] | undefined {
+	function simpleBody(bodyId: number): SimpleSpan[] | undefined {
 		const result: SimpleSpan[] = [];
-		for (const entry of ix.byBody.get(bodyIdFor(ix,body)) ?? []) {
+		for (const entry of ix.byBody.get(bodyId) ?? []) {
 			check(); if (!('from' in entry)) { return; }
 			const op = syntax.simple(entry); if (!op) { return; } result.push(op);
 		}
 		return result;
 	}
-	function ifShape(branches: BslCodeBody[]): IfSpan | undefined {
-		const [first, second] = branches, from = first.headerStart.codeIndex;
+	function ifShape(branches: readonly number[]): IfSpan | undefined {
+		const [firstId, secondId] = branches, first = ix.bodies[firstId], from = first.headerStart.codeIndex;
+		const second = branches.length === 2 ? ix.bodies[secondId] : undefined;
 		if (first.kind !== 'if' || branches.length > 2 || (second && second.kind !== 'else')) { return; }
 		const condition = syntax.expression(from + 1, first.headerEnd.codeIndex);
-		const then = simpleBody(first), otherwise = second ? simpleBody(second) : undefined;
+		const then = simpleBody(firstId), otherwise = second ? simpleBody(secondId) : undefined;
 		if (!condition || !then || (second && !otherwise)) { return; }
 		return { kind:'if', condition, then, otherwise, from, end:(second ?? first).boundary.codeIndex + 1 };
 	}
@@ -118,10 +119,10 @@ function indexPatterns(ix: FlowIndex, check: () => void) {
 			const op = ifShape(candidate.branches);
 			if (op) { add({ kind, method, bodyId, from: op.from, end: op.end, operations: [op] }); }
 		} else {
-			const first = candidate.branches[0], loop = syntax.foreach(first);
+			const firstId = candidate.branches[0], first = ix.bodies[firstId], loop = syntax.foreach(first);
 			if (!loop) { return matches; }
-			const inside = ix.byBody.get(bodyIdFor(ix, first)) ?? [], head = inside[0];
-			const operations = simpleBody(first);
+			const inside = ix.byBody.get(firstId) ?? [], head = inside[0];
+			const operations = simpleBody(firstId);
 			const conditional = !operations && inside.length === 1 && 'construct' in head ? ifShape(ix.branches.get(head.construct)!) : undefined;
 			if (!operations?.length && !conditional) { return matches; }
 			const previous = entries[index - 1], from = first.headerStart.codeIndex;

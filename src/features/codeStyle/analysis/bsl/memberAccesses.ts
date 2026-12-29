@@ -78,8 +78,14 @@ function merge(values: Values[]): Values {
 	return merged.some(value => value.mode !== 'unknown' || value.reasons?.length) ? merged : undefined;
 }
 
-function join(target: Environment, branches: Environment[]) {
-	for (const name of new Set(branches.flatMap(branch => [...branch.keys()]))) {
+function join(target: Environment, branches: Environment[], check: () => void) {
+	const names = new Set<string>();
+	for (const branch of branches) {
+		check();
+		for (const name of branch.keys()) { check(); names.add(name); }
+	}
+	for (const name of names) {
+		check();
 		target.set(name, merge(branches.map(branch => branch.get(name))));
 	}
 }
@@ -528,7 +534,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 							branches.push(branch);
 						}
 						if (last.kind !== 'else') { branches.push(remaining); }
-						join(environment, branches);
+						join(environment, branches, checkCancellation);
 						break;
 					}
 					case 'for': case 'while': {
@@ -543,7 +549,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 						}
 						yield* scan(first.content, first.end, loop, depth + 1);
 						const exit = hasEarlyExit(first) ? possibleWrites : withoutAssignments(first.start, first.content, environment);
-						join(environment, [exit, loop]);
+						join(environment, [exit, loop], checkCancellation);
 						break;
 					}
 					case 'try': {
@@ -551,7 +557,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 						const caught = withoutAssignments(first.content, first.end, environment);
 						yield* scan(first.content, first.end, body, depth + 1);
 						yield* scan(last.content, last.end, caught, depth + 1);
-						join(environment, [body, caught]);
+						join(environment, [body, caught], checkCancellation);
 						break;
 					}
 				}

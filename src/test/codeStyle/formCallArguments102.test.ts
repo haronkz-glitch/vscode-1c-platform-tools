@@ -188,6 +188,23 @@ suite('Task 102: общие факты фактических аргументо
 			}
 		}
 	});
+	test('A4: глубина блока и слово после точки при передаче псевдонима', async () => {
+		const fresh = (name: string) => name + ' = New SpreadsheetDocument; Save(' + name + ');';
+		const code = 'If Ready Then Work(); EndIf;\n' + moduleText([
+			fresh('Start'), 'D = New SpreadsheetDocument; Obj.If(); Save(D);',
+			'Before = New SpreadsheetDocument;', 'If A Then', 'Save(Before);', fresh('ThenDoc'),
+			'ElsIf B Then', fresh('MiddleDoc'), 'Else', fresh('ElseDoc'), 'EndIf;', fresh('AfterIf'),
+			'Try', fresh('TryDoc'), 'Except', fresh('CatchDoc'), 'EndTry;', fresh('AfterTry'),
+			'For Each Item In List Do', fresh('ForDoc'), 'If A Then Work(); EndIf;', fresh('Inside'),
+			'EndDo;', fresh('AfterFor'), 'While Ready Do', fresh('WhileDoc'), 'EndDo;', fresh('AfterWhile'),
+		].join('\n'));
+		const { records } = await inspect(code, [{ ...baseFilter, calleeNames: ['Save'] }]);
+		assert.deepEqual(records.map(r => r.typesComplete ? r.typeNames : undefined), [
+			['SpreadsheetDocument'], ['SpreadsheetDocument'], undefined, undefined, undefined, undefined,
+			['SpreadsheetDocument'], undefined, undefined, ['SpreadsheetDocument'], undefined, undefined,
+			['SpreadsheetDocument'], undefined, ['SpreadsheetDocument'],
+		]);
+	});
 	test('A4: локальные имена, reassign/escape, mixed/unknown, не собственная форма', async () => {
 		const code = moduleText('X = New SpreadsheetDocument;\nOther(X);\nSave(X);\nY = Sheet;\nIf F Then\nY = 0;\nEndIf;\nSave(Y);\nSave(Sheet);','Sheet');
 		const args = (await inspect(code,[{...baseFilter,calleeNames:['save']}])).records;

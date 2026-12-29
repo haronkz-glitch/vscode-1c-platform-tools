@@ -268,24 +268,17 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 		check(); if (spanEnds.has(i)) { i = spanEnds.get(i)!; continue; }
 		if (/^(?:перем|var)$/iu.test(ts[i].text)) { variableNames(ts, i, moduleVars, strictModuleVars); }
 	}
-	const nested = new Set<number>(), nesting = new Int32Array(ts.length + 1);
 	type Loop = NonNullable<CallSite['loop']>;
 	const pushLoop = new Map<number, Loop>(), whileBody = new Map<number, Loop>(), popLoop = new Set<number>();
-	// A straight-line alias is sound only outside branching/loops; invalidate after a potentially by-ref use.
 	for (const b of analysis.model.bodies) {
-		if (b.kind !== 'procedure' && b.kind !== 'function') {
-			const start = b.headerStart.codeIndex, end = b.boundary.codeIndex;
-			nested.add(start); nested.add(end); nesting[start]++; nesting[end]--;
-			if (b.kind === 'for' || b.kind === 'while') {
-				const body: Loop = { id: b.constructIndex, kind: b.kind, keywordRange: b.headerStart.range, phase: 'body' };
-				const headerEnd = b.headerEnd.codeIndex;
-				if (b.kind === 'for') { pushLoop.set(headerEnd, body); }
-				else { pushLoop.set(start, { ...body, phase: 'condition' }); whileBody.set(headerEnd, body); }
-				popLoop.add(end);
-			}
-		}
+		check();
+		if (b.kind !== 'for' && b.kind !== 'while') { continue; }
+		const body: Loop = { id: b.constructIndex, kind: b.kind, keywordRange: b.headerStart.range, phase: 'body' };
+		const headerEnd = b.headerEnd.codeIndex;
+		if (b.kind === 'for') { pushLoop.set(headerEnd, body); }
+		else { pushLoop.set(b.headerStart.codeIndex, { ...body, phase: 'condition' }); whileBody.set(headerEnd, body); }
+		popLoop.add(b.boundary.codeIndex);
 	}
-	for (let i = 1; i < ts.length; i++) { nesting[i] += nesting[i - 1]; }
 	let complete = ix.complete;
 	for (const {method} of scopes) {
 		const key = method.name.toLowerCase(), defs = methods.get(key) ?? [];
@@ -297,6 +290,7 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 		const writes = new Set<string>(), aliases = new Map<string, CallExpression>();
 		const invalidate = new Map<number, Set<string>>();
 		const loops: Loop[] = [];
+		let depth = 0;
 		function bound(x: CallExpression): CallExpression {
 			if (x.type !== 'path') { return x; }
 			const root = x.root.toLowerCase(), alias = aliases.get(root);
@@ -310,7 +304,15 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 			if (push) { loops.push(push); }
 			if (body) { loops[loops.length - 1] = body; }
 			for (const v of invalidate.get(i) ?? []) { aliases.delete(v); }
-			if (t.kind === 'preprocessor' || nested.has(i)) { aliases.clear(); }
+			// Straight-line aliases end at every branch boundary, even when depth stays the same.
+			switch (t.keyword ?? t.kind) {
+				case 'if': case 'for': case 'while': case 'try':
+					depth++; aliases.clear(); break;
+				case 'endif': case 'enddo': case 'endtry':
+					depth--; aliases.clear(); break;
+				case 'elsif': case 'else': case 'except': case 'preprocessor':
+					aliases.clear(); break;
+			}
 			const first = i === head + 1 || statementBoundary(prev);
 			if (t.keyword === 'for') {
 				const v = /^(?:each|каждого)$/iu.test(ts[i + 1]?.text ?? '') ? ts[i + 2] : ts[i + 1];
@@ -318,7 +320,7 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 			}
 			if (first && identifier(t) && ts[i + 1]?.text === '=') {
 				const n = lower(t), reassigned = writes.has(n); writes.add(n); aliases.delete(n);
-				if (!reassigned && !params.has(n) && !moduleNames.has(n) && !context[i] && !nesting[i]) {
+				if (!reassigned && !params.has(n) && !moduleNames.has(n) && !context[i] && depth === 0) {
 					let tail = i + 2;
 					// Find a statement terminator without traversing nested expressions.
 					while (tail < end && ts[tail].text !== ';' && !ts[tail].keyword && ts[tail].kind !== 'preprocessor' &&

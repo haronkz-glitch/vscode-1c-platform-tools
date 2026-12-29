@@ -185,6 +185,22 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 	const exportRequests = new Map(selection.providerExports?.map(p => [key(p.receiverName), p.methodNames]));
 	const selectedProviders = new Map<string,{ name: string; exports: BslExportFact[] }>();
 	const records: BslCallFact[] = [];
+	const indexes = selection.argumentIndexes;
+	let selectedIndexes: Set<number> | undefined;
+	function projectArguments(site: CallSite) {
+		if (!indexes) { return; }
+		if (!indexes.length) { return []; }
+		if (indexes !== 'all' && !selectedIndexes) {
+			selectedIndexes = new Set<number>();
+			for (const index of indexes) { check(); selectedIndexes.add(index); }
+		}
+		const args = [];
+		for (const arg of site.args) {
+			check();
+			if (!selectedIndexes || selectedIndexes.has(arg.index)) { args.push(publicArgument.getOrCompute(arg)); }
+		}
+		return args;
+	}
 	for (const { site, side: syntax, refinable, common } of candidates) {
 		check();
 		let side = syntax;
@@ -215,9 +231,7 @@ export async function projectBslCalls(selection: BslCallsSelection, facts: CallF
 		}
 		if (direct && (side === 'unknown' || route.transfer === 'unknown')) { complete = false; }
 		if (!accepts(f?.calleeKinds, route.calleeKind) || !accepts(f?.transfers, route.transfer)) { continue; }
-		const indexes = selection.argumentIndexes;
-		const args = indexes && (indexes === 'all' ? site.args : site.args.filter(a => indexes.includes(a.index)))
-			.map(a => publicArgument.getOrCompute(a));
+		const args = projectArguments(site);
 		records.push({ key:site.key, callee:site.calleeToken, callerMethod:site.method, callerSide:side, calleeName:site.callee, ...route,
 			...(site.receiver && { receiverName:site.receiver }), location:{ uri:services.uri, range:site.calleeRange },
 			...(site.loop && {loop:site.loop}), argumentCount:site.argumentCount, ...(args && {arguments:args}) });

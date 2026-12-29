@@ -867,7 +867,11 @@ suite('Code Style: общий контекст BSL', () => {
 			assert.equal(methods.status, 'ready');
 			const web = ctx.bsl.createBranchTracker(3, flag => flag === 'вебклиент' ? [1, 2] : [2, 1]);
 			const reverse = ctx.bsl.createBranchTracker(3, flag => flag === 'вебклиент' ? [2, 1] : [1, 2]);
-			const directives = lexical.codeTokens.filter(t => t.kind === 'preprocessor');
+			const narrow = await tokens({ filter: { kinds: ['preprocessor'] } });
+			assert.equal(narrow.status, 'ready');
+			const directives = narrow.codeTokens;
+			assert.deepEqual(directives.map(t => t.codeIndex), [0, 6, 7, 13]);
+			for (const t of directives) { assert.strictEqual(t, lexical.codeTokens[t.codeIndex!]); }
 			assert.deepEqual(directives.map(t => [web(t), reverse(t)]), [[1,2],[3,3],[2,1],[3,3]]);
 			assert.deepEqual(syntax.records.map(r => r.calleeName), ['МойКласс', 'МойКласс', 'Init', 'Ф', 'One', 'Two', 'Wrap', 'F']);
 			assert.equal(syntax.records[6].receiverName, 'Lib');
@@ -991,6 +995,46 @@ suite('Code Style: общий контекст BSL', () => {
 		assert.equal(empty.status,'completed',JSON.stringify(empty.error));
 		assert.deepEqual(empty.usedInputs, []);
 		assert.equal(analyses,0);
+	});
+
+	test('#104: именование и пересечение отборов сохраняют ID тел с вложенным условием', async () => {
+		computeLayout = true;
+		const text = [
+			'#Область СлужебныеПроцедурыИФункции // helper',
+			'Процедура ЗагрузкаОстатков()', 'If A Then Work(); EndIf;', 'КонецПроцедуры',
+			'#Region Details', 'Procedure ЗаполнениеДокумента()', 'EndProcedure',
+			'#Region Interface', 'Procedure ПрограммныйМетод()', 'EndProcedure', '#EndRegion',
+			'Procedure Экспортная() Export', 'EndProcedure', '#EndRegion', '#КонецОбласти // helper',
+			'#Region InternalProceduresAndFunctions', 'Function Проверка()', 'EndFunction', '#EndRegion',
+			'#Область Internal', 'Процедура Служебная()', 'КонецПроцедуры', '#КонецОбласти',
+			'Procedure ВнеОбласти()', 'EndProcedure',
+		].join('\n');
+		await checkSnapshot(text, ['names'], async ({ bsl }) => {
+			const include = { naming: true } as const;
+			const selected = await bsl.bodies({ include, filter: {
+				kinds: ['procedure', 'procedure'], regions: ['private'], exported: false,
+			} });
+			const full = await bsl.bodies({ include });
+			assert.equal(selected.status, 'ready');
+			assert.equal(full.status, 'ready');
+			assert.deepEqual(full.records.map(({ body, exported }) => [
+				body.kind, 'name' in body ? body.name.text : undefined, exported,
+			]), [
+				['procedure', 'ЗагрузкаОстатков', false], ['if', undefined, undefined],
+				['procedure', 'ЗаполнениеДокумента', false], ['procedure', 'ПрограммныйМетод', false],
+				['procedure', 'Экспортная', true], ['function', 'Проверка', false],
+				['procedure', 'Служебная', false], ['procedure', 'ВнеОбласти', false],
+			]);
+			assert.deepEqual(selected.records.map(row => {
+				const { bodyId, body, naming } = row;
+				assert.strictEqual(row, full.records[bodyId]);
+				assert.ok(body.kind === 'procedure');
+				return [bodyId, body.name.text, naming?.firstWord];
+			}), [[0, 'ЗагрузкаОстатков', 'Загрузка'], [2, 'ЗаполнениеДокумента', 'Заполнение']]);
+			const first = selected.records[0].body;
+			assert.ok(first.kind === 'procedure');
+			assert.deepEqual(first.name.range, { start: { line: 1, character: 10 }, end: { line: 1, character: 26 } });
+		});
 	});
 
 	test('#124: лёгкая разметка не строит Flow, комментарии делятся между двумя секциями', async () => {
@@ -1547,6 +1591,9 @@ suite('Code Style: общий контекст BSL', () => {
 				}
 				results.push(await ctx.bsl.flow(ref.id === 'controlFlow'
 					? {section:'controlFlow', filter:{kinds:['if']}} : {section:'branchTails'}));
+				if (ref.id === 'branchTails' && results.at(-1)?.status === 'ready') {
+					assert.strictEqual(await ctx.bsl.flow({section:'branchTails'}), results.at(-1));
+				}
 				return [];
 			}}), token, () => token, async (_id, req) => {
 				reads.push(req.kind);

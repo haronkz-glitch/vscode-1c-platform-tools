@@ -2,20 +2,9 @@ import type { MethodDeclarationFact, MethodRegion } from '../../contracts/bslNam
 import type { BslAnalysisResult, BslBody, BslToken } from './types';
 import { firstIdentifierWord } from './identifierWords';
 
-export interface MethodSelection {
-	readonly kinds?: readonly MethodBody['kind'][];
-	readonly regions?: readonly MethodRegion[];
-	readonly exported?: boolean;
-}
-interface MethodFact extends MethodDeclarationFact {
-	readonly bodyId: number;
-	readonly kind: MethodBody['kind'];
-	readonly name: string;
-	readonly range: BslToken['range'];
-	readonly exported: boolean;
-}
+type MethodFact = MethodDeclarationFact & { hasLocalNameLiteral: boolean };
 export type MethodFactsResult =
-	| { readonly status: 'ready'; readonly records: readonly MethodFact[] }
+	| { readonly status: 'ready'; readonly byBody: ReadonlyMap<number, MethodDeclarationFact> }
 	| Extract<BslAnalysisResult, { status: 'skipped' }>;
 
 const standardRegions = new Map<string, MethodRegion>([
@@ -25,22 +14,21 @@ const standardRegions = new Map<string, MethodRegion>([
 ]);
 type MethodBody = Extract<BslBody, { kind: 'procedure' | 'function' }>;
 
-export function collectMethodFacts(analysis: BslAnalysisResult, selection: MethodSelection, checkCancellation: () => void): MethodFactsResult {
+export function collectMethodFacts(analysis: BslAnalysisResult, checkCancellation: () => void): MethodFactsResult {
 	checkCancellation();
 	if (analysis.status === 'skipped') { return analysis; }
-	if (selection.kinds?.length === 0 || selection.regions?.length === 0) { return { status: 'ready', records: [] }; }
 
-	const headers = new Map<BslToken, { body: MethodBody; bodyId: number }>();
-	for (const [bodyId, body] of analysis.model.bodies.entries()) {
+	const headers = new Map<BslToken, MethodBody>();
+	for (const body of analysis.model.bodies) {
 		checkCancellation();
 		if (body.parentIndex === null && (body.kind === 'procedure' || body.kind === 'function')) {
-			headers.set(body.headerStart, { body, bodyId });
+			headers.set(body.headerStart, body);
 		}
 	}
 
 	const regions: MethodRegion[] = [];
 	const localNames = new Set<string>();
-	const facts: Omit<MethodFact, 'hasLocalNameLiteral'>[] = [];
+	const byBody = new Map<number, MethodFact>();
 	let conditionalDepth = 0;
 	let annotations = false;
 	let currentMethod: MethodBody | undefined;
@@ -56,27 +44,15 @@ export function collectMethodFacts(analysis: BslAnalysisResult, selection: Metho
 			continue;
 		}
 
-		const header = headers.get(token);
-		if (header) {
-			const { body: method, bodyId } = header;
-			currentMethod = method;
-			const exported = method.headerEnd.keyword === 'export';
-			const region = regions.at(-1) ?? 'other';
-			if ((!selection.kinds || selection.kinds.includes(method.kind))
-				&& (!selection.regions || selection.regions.includes(region))
-				&& (selection.exported === undefined || selection.exported === exported)) {
-				facts.push({
-					bodyId,
-					name: method.name.text,
-					range: method.name.range,
-					kind: method.kind,
-					exported,
-					region,
-					conditional: conditionalDepth > 0,
-					hasAnnotations: annotations,
-					firstWord: firstIdentifierWord(method.name.text),
-				});
-			}
+		currentMethod = headers.get(token);
+		if (currentMethod) {
+			byBody.set(currentMethod.constructIndex, {
+				region: regions.at(-1) ?? 'other',
+				conditional: conditionalDepth > 0,
+				hasAnnotations: annotations,
+				hasLocalNameLiteral: false,
+				firstWord: firstIdentifierWord(currentMethod.name.text),
+			});
 			annotations = false;
 			continue;
 		}
@@ -103,8 +79,9 @@ export function collectMethodFacts(analysis: BslAnalysisResult, selection: Metho
 		}
 	}
 	if (regions.length || conditionalDepth) { return { status: 'skipped', reason: 'ambiguous-structure' }; }
-	return { status: 'ready', records: facts.map(fact => {
+	for (const method of headers.values()) {
 		checkCancellation();
-		return { ...fact, hasLocalNameLiteral: localNames.has(fact.name.toLowerCase()) };
-	}) };
+		byBody.get(method.constructIndex)!.hasLocalNameLiteral = localNames.has(method.name.text.toLowerCase());
+	}
+	return { status: 'ready', byBody };
 }

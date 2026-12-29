@@ -1,5 +1,5 @@
 import type { VariableBinding, VariableDeclarationFact } from '../../contracts/bslNames';
-import type { BslBody, BslModel, BslToken } from './types';
+import type { BslCodeBody, BslModel, BslToken } from './types';
 
 export type Context = 'client' | 'server' | 'client-server-context' | 'no-context' | 'unknown';
 const aliases = new Map<string, Context>([
@@ -30,7 +30,7 @@ function methodParameters(ts: readonly BslToken[], start: number, end: number, c
 	}
 }
 
-type Method = Extract<BslBody, { name: BslToken }>;
+type Method = Extract<BslCodeBody, { name: BslToken }>;
 interface AssignmentReader<S> {
 	readonly module: S;
 	method(body: Method, depth: number, context: Context, noContext: boolean, intercepted: boolean): S;
@@ -44,7 +44,7 @@ interface AssignmentReader<S> {
 /** One boundary scanner. Form side masks and RHS validation belong to the respective readers. */
 export function scanAssignments<S>(model: BslModel, check: () => void, reader: AssignmentReader<S>): boolean {
 	const { codeTokens: ts, bodies } = model;
-	const headers = new Map<BslToken, BslBody>(), ends = new Set<BslToken>();
+	const headers = new Map<BslToken, BslCodeBody>(), ends = new Set<BslToken>();
 	for (const b of bodies) { check(); headers.set(b.headerStart, b); ends.add(b.boundary); }
 	let current = reader.module, start = 0, conditionDepth = 0, complete = true;
 	let annotation: Context | undefined, interrupted = false, depth = 0, intercepted = false, noContext = false;
@@ -73,8 +73,7 @@ export function scanAssignments<S>(model: BslModel, check: () => void, reader: A
 		if (!t || header || ends.has(t) || t.text === ';') {
 			consume(i); interrupted = false; depth = 0;
 			if (header) {
-				let end = i;
-				while (ts[end] !== header.headerEnd) { check(); end++; }
+				const end = header.headerEnd.codeIndex;
 				if (header.kind === 'procedure' || header.kind === 'function') {
 					current = reader.method(header, conditionDepth, annotation ?? 'server', noContext, intercepted);
 					methodParameters(ts, i + 3, ts[end].keyword === 'export' ? end - 1 : end, check, t => reader.parameter(current, t));
