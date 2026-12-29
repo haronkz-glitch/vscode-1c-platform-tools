@@ -78,10 +78,27 @@ function merge(values: Values[]): Values {
 	return merged.some(value => value.mode !== 'unknown' || value.reasons?.length) ? merged : undefined;
 }
 
-function join(target: Environment, branches: Environment[]) {
-	for (const name of new Set(branches.flatMap(branch => [...branch.keys()]))) {
-		target.set(name, merge(branches.map(branch => branch.get(name))));
+function join(target: Environment, branches: Environment[], check: () => void) {
+	check();
+	// Each branch inherits every original key, even when its value becomes unknown.
+	const initialSize = target.size;
+	let values: Values[] | undefined, steps = 0;
+	for (let i = 0; i < branches.length; i++) {
+		if (++steps % 256 === 0) { check(); }
+		const branch = branches[i];
+		if (i > 0 && branch.size <= initialSize) { continue; }
+		for (const name of branch.keys()) {
+			if (++steps % 256 === 0) { check(); }
+			if (i > 0 && target.has(name)) { continue; }
+			values ??= new Array<Values>(branches.length);
+			for (let j = 0; j < branches.length; j++) {
+				if (++steps % 256 === 0) { check(); }
+				values[j] = branches[j].get(name);
+			}
+			target.set(name, merge(values));
+		}
 	}
+	check();
 }
 
 function clearStructures(environment: Environment) {
@@ -528,7 +545,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 							branches.push(branch);
 						}
 						if (last.kind !== 'else') { branches.push(remaining); }
-						join(environment, branches);
+						join(environment, branches, checkCancellation);
 						break;
 					}
 					case 'for': case 'while': {
@@ -543,7 +560,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 						}
 						yield* scan(first.content, first.end, loop, depth + 1);
 						const exit = hasEarlyExit(first) ? possibleWrites : withoutAssignments(first.start, first.content, environment);
-						join(environment, [exit, loop]);
+						join(environment, [exit, loop], checkCancellation);
 						break;
 					}
 					case 'try': {
@@ -551,7 +568,7 @@ export async function memberAccesses(index: MemberAccessIndex, module: BslModule
 						const caught = withoutAssignments(first.content, first.end, environment);
 						yield* scan(first.content, first.end, body, depth + 1);
 						yield* scan(last.content, last.end, caught, depth + 1);
-						join(environment, [body, caught]);
+						join(environment, [body, caught], checkCancellation);
 						break;
 					}
 				}

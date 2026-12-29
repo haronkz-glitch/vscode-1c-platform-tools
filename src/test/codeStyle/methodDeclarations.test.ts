@@ -1,18 +1,18 @@
 import * as assert from 'node:assert/strict';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
-import { collectMethodFacts, type MethodSelection } from '../../features/codeStyle/analysis/bsl/methodDeclarations';
+import { collectMethodFacts } from '../../features/codeStyle/analysis/bsl/methodDeclarations';
 import { firstIdentifierWord, identifierWords } from '../../features/codeStyle/analysis/bsl/identifierWords';
 
 const analyze = (text: string) => analyzeBsl({ uri: 'file:///Module.bsl', version: '1', text }, { isCancellationRequested: false });
 
-function methods(text: string, selection: MethodSelection = {}) {
-	const result = collectMethodFacts(analyze(text), selection, () => {});
+function methods(text: string) {
+	const result = collectMethodFacts(analyze(text), () => {});
 	assert.equal(result.status, 'ready');
-	return result.records;
+	return [...result.byBody.values()];
 }
 
 suite('Task 104: нейтральные факты объявления методов', () => {
-	test('Русские и английские области, вложенные области и позиции', () => {
+	test('Русские и английские области, вложенные области', () => {
 		const text = [
 			'#Область СлужебныеПроцедурыИФункции // helper',
 			'Процедура ЗагрузкаОстатков()', 'КонецПроцедуры',
@@ -25,21 +25,9 @@ suite('Task 104: нейтральные факты объявления мето
 			'#Область Internal', 'Процедура Служебная()', 'КонецПроцедуры', '#КонецОбласти',
 			'Procedure ВнеОбласти()', 'EndProcedure',
 		].join('\n');
-		assert.deepEqual(methods(text).map(f => [f.name, f.region, f.kind, f.exported]), [
-			['ЗагрузкаОстатков', 'private', 'procedure', false],
-			['ЗаполнениеДокумента', 'private', 'procedure', false],
-			['ПрограммныйМетод', 'public', 'procedure', false],
-			['Экспортная', 'private', 'procedure', true],
-			['Проверка', 'private', 'function', false],
-			['Служебная', 'internal', 'procedure', false],
-			['ВнеОбласти', 'other', 'procedure', false],
+		assert.deepEqual(methods(text).map(f => f.region), [
+			'private', 'private', 'public', 'private', 'private', 'internal', 'other',
 		]);
-		const selected = methods(text, { kinds: ['procedure', 'procedure'], regions: ['private'], exported: false });
-		assert.deepEqual(selected.map(f => f.name), ['ЗагрузкаОстатков', 'ЗаполнениеДокумента']);
-		assert.deepEqual(selected[0].range, { start: { line: 1, character: 10 }, end: { line: 1, character: 26 } });
-		assert.equal(selected[0].firstWord, 'Загрузка');
-		assert.deepEqual(methods(text, { kinds: [] }), []);
-		assert.deepEqual(methods(text, { regions: [] }), []);
 	});
 	test('Условие, аннотация, локальный литерал; внутренние области не изменяют классификацию следующего метода', () => {
 		const text = [
@@ -49,11 +37,11 @@ suite('Task 104: нейтральные факты объявления мето
 			'#If Client Then', 'X = "тРеТьЯ";', '#EndIf', 'EndProcedure',
 			'Procedure Третья()', 'X = "Четвертая " + "Пятая";', 'EndProcedure',
 			'Procedure Четвертая()', 'EndProcedure',
-			'Procedure Пятая()', 'EndProcedure', '#EndRegion',
+			'Procedure Пятая()', 'X = "вТоРаЯ";', 'EndProcedure', '#EndRegion',
 		].join('\n');
 		assert.deepEqual(methods(text).map(f => [f.region, f.conditional, f.hasAnnotations, f.hasLocalNameLiteral]), [
 			['private', true, true, false],
-			['private', false, false, false],
+			['private', false, false, true],
 			['private', false, false, true],
 			['private', false, false, false],
 			['private', false, false, true],
@@ -68,13 +56,13 @@ suite('Task 104: нейтральные факты объявления мето
 			'#If Client Then\n#Region Private\n#EndRegion\n#EndIf',
 			'#Region Private\nProcedure Загрузка()',
 		]) {
-			assert.equal(collectMethodFacts(analyze(text), {}, () => {}).status, 'skipped', text);
+			assert.equal(collectMethodFacts(analyze(text), () => {}).status, 'skipped', text);
 		}
 	});
 	test('Отмена обрывает линейный обход', () => {
 		const model = analyze('#Region Private\nProcedure Загрузка()\nEndProcedure\n#EndRegion');
 		let calls = 0;
-		assert.throws(() => collectMethodFacts(model, {}, () => {
+		assert.throws(() => collectMethodFacts(model, () => {
 			if (++calls === 4) { throw Error('Отмена'); }
 		}), /Отмена/u);
 	});

@@ -58,6 +58,11 @@ suite('Task 119: локальные факты и политика платфо�
 		assert.equal(loaded.before.value.objectKind,'array');
 		assert.deepEqual(loaded.usesAfter.find(x=>x.bindingKey===loaded.before?.target.bindingKey),
 			{bindingKey:loaded.before.target.bindingKey,count:1,onlyCountRead:true});
+		const later = method('Var D;\n' + table + column + unload + '\nWhile Active Do\nZ = D.Count();\nEndDo;');
+		const repeated = onlyLoop(await ready(task119Context(later).context));
+		assert.ok(repeated.before);
+		const { bindingKey } = repeated.before.target;
+		assert.deepEqual(repeated.usesAfter.find(use => use.bindingKey === bindingKey), { bindingKey, count: 1 });
 		const structure = (await ready(task119Context(method(create+copy)).context)).records.flatMap(record=>
 			record.kind==='assignmentRun' ? record.assignments.filter(x=>x.target.member).map(x=>[x.target.member,x.target.proof?.memberKnown]) : []);
 		assert.deepEqual(structure,[['B',true],['A',true],['C',true]]);
@@ -66,6 +71,37 @@ suite('Task 119: локальные факты и политика платфо�
 			r.assignments.map(a => [a.target.root,a.target.member])), [
 			[['D','B'],['D','A']], [['S','B'],['S','A']],
 		]);
+	});
+
+	test('P1: серия в цикле требует нового получателя и нового владельца строки', async () => {
+		const selection: BslLocalPatternsSelection = { section: 'localPatterns', filter: { kinds: ['assignmentRun'] } };
+		for (const [kind, init, body] of [
+			['structure', 'D = New Structure("A,B");\n', 'If True Then\nD.A = 1; D.B = 2;\nEndIf;'],
+			['valueTableRow', table, 'R = T.Add();\nR.A = 1; R.B = 2;'],
+		] as const) {
+			for (const fresh of [false, true]) {
+				const code = (fresh ? '' : init) + 'For Each X In Items Do\n' + (fresh ? init : '') + body + '\nEndDo;';
+				const { records } = await ready(task119Context(method(code)).context, selection);
+				assert.equal(records.length, 1, code);
+				const [run] = records;
+				assert.ok(run.kind === 'assignmentRun', code);
+				assert.deepEqual(run.assignments.map(a => [a.target.member, fresh ? a.target.proof?.objectKind : a.target.proof]),
+					['A', 'B'].map(member => [member, fresh ? kind : undefined]), code);
+				if (kind === 'valueTableRow' && fresh) {
+					const owner = run.assignments[0].target.proof?.ownerKey;
+					assert.ok(owner);
+					assert.equal(run.assignments[1].target.proof?.ownerKey, owner);
+				}
+			}
+		}
+	});
+
+	test('P2: серии исключены в обеих частях попытки и их потомках, но доступны после блока', async () => {
+		const run = 'D = New Structure("A,B"); D.A = 1; D.B = 2;';
+		const nested = ['Try', run, 'Except', run, 'EndTry;'];
+		const lines = method(['Try', run, ...nested, 'Except', run, ...nested, 'EndTry;', run].join('\n'));
+		const { records } = await ready(task119Context(lines).context);
+		assert.deepEqual(records.map(r => [r.kind, r.range.start.line]), [['assignmentRun', 16]]);
 	});
 
 	test('P2: нет доказательства через alias, escape, reassign, форму, параметры, смешанные ветви или динамический код',async()=>{

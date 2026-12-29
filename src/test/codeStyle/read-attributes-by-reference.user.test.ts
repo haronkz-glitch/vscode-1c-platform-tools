@@ -300,6 +300,29 @@ suite('Code Style: пользовательское правило read-attribut
 			{ start: { line: 5, character: 15 }, end: { line: 5, character: 21 } });
 	});
 
+	test('После слияния сохраняет порядок альтернатив и неизвестное значение пропущенной ветви', async () => {
+		const lines = [
+			'If Flag Then', 'X = Catalogs.A.FindByCode("1");',
+			'ElsIf Other Then', 'Y = Catalogs.A.FindByCode("2");',
+			'Else', 'X = Catalogs.B.FindByCode("3");', 'EndIf;',
+			'U = X.Код;', 'V = Y.Код;',
+			'Z = Catalogs.A.FindByCode("1");', 'If Flag Then Z = Catalogs.B.FindByCode("2"); EndIf;',
+			'W = Z.Код;',
+		];
+		const context = contextFor(lines, ['A', 'B'].map(name => ({ ...catalog, name })));
+		const result = await localMemberAnalysis(context)();
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.records.map(r => [r.receiverText, r.name, r.alternatives.map(a => a.object?.name ?? a.mode)]),
+			[['X', 'Код', ['A', 'unknown', 'B']], ['Y', 'Код', ['unknown', 'A']], ['Z', 'Код', ['B', 'A']]]);
+	});
+
+	test('Неизвестная локальная переменная после условия скрывает реквизит владельца', async () => {
+		const lines = ['До = Родитель.Код;', 'If Flag Then Родитель = UnknownCall(); EndIf;', 'После = Родитель.Код;'];
+		const result = await localMemberAnalysis(contextFor(lines, [], catalog))();
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.records.map(r => [r.range.start.line, r.receiverText, r.name]), [[0, 'Родитель', 'Код']]);
+	});
+
 	test('После слияния ветвей подтверждает реквизит у каждого возможного типа и забывает переприсвоение', async () => {
 		const other = {
 			kind: 'Catalog', name: 'Организации', attributes: [attribute('Код')], tabularSections: [],

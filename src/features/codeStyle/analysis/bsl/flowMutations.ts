@@ -38,13 +38,11 @@ function aliasRisks(ix: FlowIndex) {
 
 function mutationIndex(ix: FlowIndex) {
 	const bodies = new Map<Method, number[]>();
-	const bodyIds = new Map<BslToken, number>();
-	for (const [bodyId, body] of ix.bodies.entries()) {
+	for (const bodyId of ix.bodies.keys()) {
 		ix.patterns.check();
-		bodyIds.set(body.headerStart, bodyId);
 		if (ix.byBody.has(bodyId) && ix.usable(ix.owners[bodyId])) { appendGroup(bodies, ix.owners[bodyId], bodyId); }
 	}
-	return { bodies, bodyIds, mayLose: aliasRisks(ix), facts: createCache((_: string) => createCache<string, Fact[]>()) };
+	return { bodies, mayLose: aliasRisks(ix), facts: createCache((_: string) => createCache<string, Fact[]>()) };
 }
 
 const indexes = createWeakCache(mutationIndex);
@@ -74,7 +72,7 @@ export function mutations(ix: FlowIndex, s: Selection<'mutations'>, methods: Cal
 }
 
 function methodMutations(ix: FlowIndex, method: Method, ids: readonly number[], def: CallMethod,
-	sources: ReadonlySet<string>, { bodyIds, mayLose }: ReturnType<typeof mutationIndex>, check: () => void): Fact[] {
+	sources: ReadonlySet<string>, { mayLose }: ReturnType<typeof mutationIndex>, check: () => void): Fact[] {
 	const result: Fact[] = [], { ts } = ix;
 	const inherited = new Map<number, Map<string, Row>>();
 	const key = methodKey(method);
@@ -108,15 +106,18 @@ function methodMutations(ix: FlowIndex, method: Method, ids: readonly number[], 
 		for (const item of items) {
 			check(); if (!('from' in item)) {
 				if (!aliases.size) { continue; }
-				const branches = ix.branches.get(item.construct) ?? [];
-				if (branches[0]?.kind !== 'if') { aliases.clear(); continue; }
+				const first = ix.bodies[item.construct];
+				if (first.kind !== 'if') { aliases.clear(); continue; }
+				const branches = ix.branches.get(item.construct)!;
 				const incoming = new Map(aliases);
-				for (const branch of branches) {
+				for (const id of branches) {
+					check();
+					const branch = ix.bodies[id];
 					const from = branch.headerStart.codeIndex, end = branch.headerEnd.codeIndex + 1;
 					for (const name of incoming.keys()) { if (mayLose(method, name, from, end)) { incoming.delete(name); } }
-					inherited.set(bodyIds.get(branch.headerStart)!, new Map(incoming));
+					inherited.set(id, new Map(incoming));
 				}
-				const from = branches[0].headerStart.codeIndex, end = branches.at(-1)!.boundary.codeIndex;
+				const from = first.headerStart.codeIndex, end = ix.bodies[branches.at(-1)!].boundary.codeIndex;
 				for (const name of aliases.keys()) { if (mayLose(method, name, from, end)) { aliases.delete(name); } }
 				continue;
 			}

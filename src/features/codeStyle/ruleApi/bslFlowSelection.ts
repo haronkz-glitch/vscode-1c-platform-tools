@@ -1,5 +1,5 @@
 import type { BslFlowSelection, BslMemberAccessesSelection, LocalObjectKind, LocalOperationKind, LocalPatternKind } from '../contracts/bslFlow';
-import type { BslFlowCallsSelection } from '../contracts/bslCalls';
+import type { NormalizedCallsSelection } from './bslCallsSelection';
 import { names, object } from './bslSelection';
 
 const bad = (): never => { throw new TypeError('Недопустимый отбор сведений о потоке BSL.'); };
@@ -55,12 +55,12 @@ export function normalizeBslMemberAccessesSelection(input: unknown = {}): BslMem
 	} };
 }
 
-export function normalizeCallsFlow(input: unknown, argumentIndexes: BslFlowCallsSelection['argumentIndexes']) {
+export function normalizeCallsFlow(input: unknown, argumentIndexes: NormalizedCallsSelection['argumentIndexes']) {
 	const x = object(input, ['assignmentRun','excludeLoops','excludeProtectedTryBody']);
 	const flags = {...(flag(x,'excludeLoops') && {excludeLoops:true as const}),...(flag(x,'excludeProtectedTryBody') && {excludeProtectedTryBody:true as const})};
 	if (!Object.hasOwn(x,'assignmentRun')) { return flags; }
 	const a = object(x.assignmentRun,['minLength','literalStringArgumentIndex','referenceArgumentIndex','minDistinctLiteralValues']);
-	function arg(k:string) { const index = integer(a[k],0); return argumentIndexes === 'all' || argumentIndexes?.includes(index) ? index : bad(); }
+	function arg(k:string) { const index = integer(a[k],0); return argumentIndexes === 'all' || argumentIndexes?.has(index) ? index : bad(); }
 	if ('minDistinctLiteralValues' in a && !('literalStringArgumentIndex' in a)) { return bad(); }
 	return {...flags,assignmentRun:{minLength:integer(a.minLength,1),
 		...('literalStringArgumentIndex' in a && {literalStringArgumentIndex:arg('literalStringArgumentIndex')}),

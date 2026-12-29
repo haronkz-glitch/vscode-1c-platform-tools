@@ -41,12 +41,13 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 	assert.ok(publisher, 'Проверка пакетной публикации требует включённых Problems.');
 	const scriptId = 'block-blank-lines';
 	const uri = canonicalFileUri(file.toString());
+	const matchesFile = (location: vscode.Uri) => location.scheme === 'file' && canonicalFileUri(location.toString()) === uri;
 	const diagnostics = () => vscode.languages.getDiagnostics(file).filter(diagnostic => diagnostic.code === scriptId);
 	const source = Array.from({ length: 100 }, (_, i) =>
 		[`Procedure P${i}()`, '    A();', '    B();', '    C();', '    D();', 'EndProcedure'].join('\n')).join('\n');
 	const cleared = deferred<void>();
 	const invalidated = vscode.languages.onDidChangeDiagnostics(event => {
-		if (event.uris.some(location => canonicalFileUri(location.toString()) === uri) && !diagnostics().length) { cleared.resolve(); }
+		if (event.uris.some(matchesFile) && !diagnostics().length) { cleared.resolve(); }
 	});
 	try {
 		await saveAndObserveBsl(service, file, '\uFEFF' + source);
@@ -69,7 +70,9 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 	const events: Promise<number>[] = [];
 	const subscription = service.onDidChangeIssues(event => {
 		if (event.reason === 'commit') {
-			events.push(service.getIssues({ ruleId: scriptId }).then(result => result.issues.length));
+			const count = service.getIssues({ ruleId: scriptId }).then(result => result.issues.length);
+			void count.catch(() => {});
+			events.push(count);
 		}
 	});
 	const collection = publisher['collection'];
@@ -86,11 +89,30 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 	const decode = mock.method(vscode.workspace, 'decode');
 	const execute = mock.method(service['pool'], 'execute');
 	const targetDecodes = () => decode.mock.calls.filter(call => call.arguments[1]?.uri?.fsPath && isTarget(call.arguments[1].uri.fsPath)).length;
+	const published = deferred<void>();
+	const publication = vscode.languages.onDidChangeDiagnostics(event => {
+		if (event.uris.some(matchesFile) && diagnostics().length === 200) {
+			published.resolve();
+		}
+	});
+	const pending = publisher['pending'];
+	async function waitForPublication(direct: boolean) {
+		if (direct) { await published.promise; }
+		// A Store commit can finish before the publisher's separate URI read.
+		let request = pending.get(uri);
+		while (request) {
+			await request;
+			const next = pending.get(uri);
+			if (request === next) { return; }
+			request = next;
+		}
+	}
 	try {
 		const bytes = await scanning.run(true, () => fs.readFile(file.fsPath));
 		await vscode.workspace.decode(bytes, { uri: file });
 		assert.equal(calls.readFile, 1);
 		assert.equal(targetDecodes(), 1);
+		assert.equal(diagnostics().length, 0);
 		for (const [index, direct] of [true, false, false].entries()) {
 			calls.realpath = calls.stat = calls.readFile = events.length = 0;
 			decode.mock.resetCalls();
@@ -101,6 +123,7 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 			assert.deepEqual(result.pairs.map(pair => [pair.ruleId, pair.status]), rules.map(id => [id, 'completed']));
 			assert.deepEqual(calls, { realpath: 0, stat: 1, readFile: 0 });
 			assert.equal(targetDecodes(), 0);
+			await within(waitForPublication(direct));
 			assert.deepEqual(await Promise.all(events), index === 2 ? [] : [200]);
 			assert.equal(set.mock.callCount(), direct ? 1 : 0);
 			assert.equal(diagnostics().length, 200);
@@ -112,7 +135,9 @@ export async function verifyBslBatchOperations(service: CodeStyleService, root: 
 		assert.equal(task.prefetched.target, undefined);
 		assert.deepEqual(await call.result, { pairs: [] });
 	} finally {
+		publication.dispose();
 		for (const spy of [set, ...fsSpies, decode, execute]) { spy.mock.restore(); }
 		subscription.dispose();
+		await Promise.allSettled(events);
 	}
 }

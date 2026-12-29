@@ -119,13 +119,7 @@ export async function localPatterns(ix: FlowIndex, selection: BslLocalPatternsSe
 		if (getQuery && queryMemberUses(shape,facts,check).some(path => facts.needQuery(shape.method,path))) {
 			check(); schemas = await facts.getQuerySchemas(getQuery); check();
 		}
-		let repeatedBody = shape.bodyId;
-		if (shape.kind === 'assignmentRun' && ix.inLoop[repeatedBody]) {
-			while (ix.bodies[repeatedBody].kind !== 'for' && ix.bodies[repeatedBody].kind !== 'while') {
-				check(); repeatedBody = ix.bodies[repeatedBody].parentIndex!;
-			}
-		}
-		const loopEntry = shape.kind === 'assignmentRun' && ix.inLoop[shape.bodyId] ? ix.bodies[repeatedBody].headerEnd.codeIndex : undefined;
+		const loopEntry = shape.kind === 'assignmentRun' ? ix.loopEntry[shape.bodyId] : undefined;
 		const path = (p: LocalPathSpan): BslLocalPath | undefined => {
 			const fact = facts.read(shape.method,p,schemas);
 			if (!fact?.proof || loopEntry === undefined) { return fact; }

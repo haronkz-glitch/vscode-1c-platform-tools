@@ -36,12 +36,15 @@ suite('Code Style: нейтральные места вызовов BSL (#111)',
 	test('A1/A3: ближайшая повторяемая часть, диапазон имени, пустые слоты и строковый литерал', () => {
 		const model = analyze('Procedure Run()', 'For Each X In Headers() Do', '  While More() Do',
 			'    Try', '      For Each Y In Items() Do', '        If Yes Then Lib.Work(, X, "a""b", "a" + "b"); EndIf;',
-			'      EndDo;', '    Except', '      Recover();', '    EndTry;', '  EndDo;', 'EndDo;', 'Done();', 'EndProcedure');
+			'      EndDo;', '    Except', '      Recover();', '    EndTry;', '  EndDo;', 'EndDo;', 'Done();', 'EndProcedure',
+			'Procedure Next()', 'If X Then ElsIf Y Then Else EndIf;', 'Try Except EndTry;',
+			'While Again() Do Advance(); EndDo; Finish();', 'EndProcedure');
 		const facts = callFacts(model);
 		assert.ok(facts.complete);
 		assert.deepEqual(facts.calls.map(c => [c.callee, c.argumentCount, c.loop?.id, c.loop?.phase]), [
 			['Headers', 0, undefined, undefined], ['More', 0, 2, 'condition'], ['Items', 0, 2, 'body'],
 			['Work', 4, 4, 'body'], ['Recover', 0, 2, 'body'], ['Done', 0, undefined, undefined],
+			['Again', 0, 13, 'condition'], ['Advance', 0, 13, 'body'], ['Finish', 0, undefined, undefined],
 		]);
 		const { args, calleeRange, key } = facts.calls[3];
 		assert.deepEqual(args.map(a => [a.index, a.literalString]), [[1, undefined], [2, 'a"b'], [3, undefined]]);
@@ -52,11 +55,11 @@ suite('Code Style: нейтральные места вызовов BSL (#111)',
 	test('A4/A5: комментарий, строка, конструктор не становятся вызовом; затенение до и после, #102 не меняется', () => {
 		const facts = callFacts(analyze('Var ModuleVar;', 'Procedure Run(Param)', 'Var Explicit;', 'For Each Iter In Items Do',
 			'Later.Read(); ModuleVar.Read(); Param.Read(); Explicit.Read(); Iter.Read(); Plain.Read();',
-			'X = New ValueTable(); X = "Fake()"; // NoCall()', 'Later = Other;', 'EndDo;', 'EndProcedure'));
+			'X = New ValueTable(); X = "Fake()"; // NoCall()', 'Later = Other;', 'EndDo;', 'Late.Read();', 'EndProcedure', 'Var Late;'));
 		assert.ok(facts.complete);
 		assert.deepEqual(facts.calls.map(c => [c.receiver, c.shadowed, c.receiverShadowed]), [
 			['Later', false, true], ['ModuleVar', true, true], ['Param', true, true], ['Explicit', true, true],
-			['Iter', true, true], ['Plain', false, false],
+			['Iter', true, true], ['Plain', false, false], ['Late', true, true],
 		]);
 		assert.equal(callFacts(analyze('Procedure Go()', 'For Each A In B Do', 'MissingEnd();', 'EndProcedure')).complete, false);
 	});
@@ -168,7 +171,8 @@ suite('Code Style: нейтральные места вызовов BSL (#111)',
 		const s = normalizeBslCallsSelection({ resolve: 'direct', filter: { receiverNames: ['БСП', 'бсп'] }, argumentIndexes: [1, 1, 0],
 			providerExports: [{ receiverName: 'A', methodNames: ['Go'] }, { receiverName: 'a', methodNames: ['go', 'Another'] }] });
 		assert.deepEqual(s.filter, { receiverNames: ['БСП'] });
-		assert.deepEqual(s.argumentIndexes, [1, 0]);
+		assert.ok(s.argumentIndexes instanceof Set);
+		assert.deepEqual([...s.argumentIndexes], [1, 0]);
 		assert.deepEqual(s.providerExports, [{ receiverName: 'A', methodNames: ['Go', 'Another'] }]);
 		assert.equal(emptyBslCallsSelection(normalizeBslCallsSelection({ resolve: 'none', filter: { loopKinds: [] } })), true);
 		assert.equal(emptyBslCallsSelection(normalizeBslCallsSelection({ resolve: 'direct', argumentIndexes: [], providerExports: [] })), false);
@@ -177,6 +181,7 @@ suite('Code Style: нейтральные места вызовов BSL (#111)',
 			{ resolve: 'direct', includeSimpleConditionalExports: false }, { resolve: 'direct', includeSimpleConditionalExports: 'true' }, { resolve: 'direct', [Symbol()]: 1 },
 			{ resolve: 'direct', filter: { unknown: [] } }, { resolve: 'direct', filter: { callerSides: ['Server'] } },
 			{ resolve: 'direct', filter: { calleeNames: [''] } }, { resolve: 'direct', argumentIndexes: [-1] },
+			{ resolve: 'direct', argumentIndexes: new Array(1) },
 			{ resolve: 'direct', argumentIndexes: [0.5] }, { resolve: 'direct', providerExports: [{ receiverName: 'x' }] }]) {
 			assert.throws(() => normalizeBslCallsSelection(invalid), TypeError);
 		}

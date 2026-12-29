@@ -124,6 +124,57 @@ suite('Task 113: адресные факты и реальные пользов�
 		assert.deepEqual(request(byIndex, 'all').flow, { assignmentRun: byIndex });
 		assert.throws(() => request({ minLength:2, referenceArgumentIndex:-1 }, 'all'), TypeError);
 	});
+	test('F5/F7: разреженные аргументы сохраняют позиции, диапазоны и литералы при пересечении отборов', async () => {
+		const line = 'F(,True,,"",(False),P+Q,Неопределено,Ложь,"а""б",);';
+		const { calls } = harness(method(line));
+		async function select(options: { argumentIndexes?: number[] | 'all' }) {
+			const result = await calls({ resolve: 'direct', flow: {}, ...options });
+			assert.equal(result.status, 'ready');
+			assert.deepEqual(result.records.map(r => [r.calleeName, r.argumentCount]), [['F', 10]]);
+			return result.records[0];
+		}
+		const all = await select({ argumentIndexes: 'all' });
+		const spans: [number, string, string?][] = [[1, 'True'], [3, '""', ''], [4, '(False)'], [5, 'P+Q'],
+			[6, 'Неопределено'], [7, 'Ложь'], [8, '"а""б"', 'а"б']];
+		assert.ok(all.arguments);
+		assert.deepEqual(all.arguments, spans.map(([index, text, literalString]) => {
+			const character = line.indexOf(text);
+			return { index, range: { start: { line: 1, character }, end: { line: 1, character: character + text.length } },
+				...(literalString !== undefined && { literalString }) };
+		}));
+		assert.deepEqual(all.arguments.map(a => line.slice(a.range.start.character, a.range.end.character)), spans.map(s => s[1]));
+		const literals = [
+			{ index: 1, literal: { kind: 'boolean', value: true } }, { index: 3, literal: { kind: 'string', value: '' } },
+			{ index: 4 }, { index: 5 }, { index: 6, literal: { kind: 'undefined' } },
+			{ index: 7, literal: { kind: 'boolean', value: false } }, { index: 8, literal: { kind: 'string', value: 'а"б' } },
+		];
+		assert.deepEqual(all.flowArguments, literals);
+		const subset = await select({ argumentIndexes: [8, 3, 2, 8, Number.MAX_SAFE_INTEGER, 1] });
+		assert.deepEqual(subset.arguments?.map(a => a.index), [1, 3, 8]);
+		assert.deepEqual(subset.flowArguments, [literals[0], literals[1], literals[6]]);
+		[0, 1, 6].forEach((i, j) => assert.strictEqual(subset.arguments?.[j], all.arguments?.[i]));
+		const empty = await select({ argumentIndexes: [] });
+		assert.deepEqual([empty.arguments, empty.flowArguments], [[], []]);
+		const omitted = await select({});
+		assert.ok(!('arguments' in omitted) && !('flowArguments' in omitted));
+	});
+
+	test('F5/F7: только вызов, занимающий всю правую часть, получает оператор присваивания', async () => {
+		const { calls } = harness(method('F(); X = F(); Y = Wrap(F());'));
+		const result = await calls({ resolve: 'direct', flow: {} });
+		assert.equal(result.status, 'ready');
+		assert.deepEqual(result.records.map(r => [r.calleeName, r.statement?.target.name]), [
+			['F', undefined], ['F', 'X'], ['Wrap', 'Y'], ['F', undefined],
+		]);
+	});
+
+	test('F5/F7: отсутствие экспорта после чтения поставщика сохраняет неполноту и версию модуля', async () => {
+		const h = harness(method('A = Service.Fetch("X", K);'));
+		const result = await h.calls({ resolve: 'direct', flow: {}, filter: { calleeKinds: ['commonModule'] } });
+		assert.deepEqual(h.counts(), [1, 1, 0, 1]);
+		assert.deepEqual(result, { status: 'ready', uri, sourceVersion: 'v', complete: false, records: [], providers: [] });
+	});
+
 	test('F5/F7 generic names and nonstandard argument positions; filter before I/O',async()=>{
 		const procedure='Function Fetch(X,Y,Z=False) Export\nEndFunction';
 		const selection={resolve:'direct',filter:{calleeNames:['Fetch'],receiverNames:['Service']},argumentIndexes:[0,1],flow:{
@@ -142,6 +193,21 @@ suite('Task 113: адресные факты и реальные пользов�
 		assert.equal(absent.status, 'ready');
 		assert.deepEqual(absent.records, []);
 		assert.deepEqual(missing.counts(), [0,0,0,0]);
+		const sparse = harness(method(init + 'A = Service.Fetch("X",,Link); B = Service.Fetch("Y",,Link);'), procedure);
+		const series = await sparse.calls({ ...all, flow: { assignmentRun: {
+			...selection.flow.assignmentRun, referenceArgumentIndex: 2,
+		} } });
+		assert.equal(series.status, 'ready');
+		const key = series.records[0].flowArguments?.[1].referenceIdentity?.key;
+		assert.ok(key);
+		const plain = await sparse.calls({ ...all, flow: {} });
+		assert.equal(plain.status, 'ready');
+		for (const [result, proof] of [[series, key], [plain, undefined]] as const) {
+			assert.deepEqual(result.records.map(r => r.arguments?.map(a => [a.index, a.literalString])),
+				['X', 'Y'].map(value => [[0, value], [2, undefined]]));
+			assert.deepEqual(result.records.map(r => r.flowArguments?.map(a => [a.index, a.referenceIdentity?.key])),
+				[[[0, undefined], [2, proof]], [[0, undefined], [2, proof]]]);
+		}
 		for(const [b,n] of [['A=Service.Fetch("X",K);B=Service.Fetch("X",K);',0],
 			['A=Service.Fetch("X",K);B=Service.Fetch("Y",Other);',0],['A=Wrapper(Service.Fetch("X",K));B=Service.Fetch("Y",K);',0]] as const){
 			const h=harness(method(b),procedure),r=await h.calls(selection);assert.ok(r.status==='ready');assert.equal(r.records.length,n);
@@ -169,6 +235,20 @@ suite('Task 113: адресные факты и реальные пользов�
 		const counts=harness(method(init+Array.from({length:100},(_,i)=>call(i%2?'A':'B',i%2?'Code':'Name')).join('\n')));
 		await counts.script(a);assert.deepEqual(counts.counts(),[1,1,1,1]);
 	});
+	test('Порядок операторов и конструкций в теле и итоги после узкого отбора controlFlow', async () => {
+		const { ix, flow } = harness(method('A(); If X Then C(); EndIf; While Y Do D(); EndDo; Try E(); Except F(); EndTry; B();'));
+		assert.deepEqual(ix.byBody.get(0)?.map(e => [
+			'construct' in e ? ix.bodies[e.construct].kind : ix.ts[e.from].text, e.ordinal,
+		]), [['A', 0], ['if', 1], ['while', 2], ['try', 3], ['B', 4]]);
+		const loop = await flow({ section: 'controlFlow', filter: { kinds: ['while'] } });
+		assert.ok(loop.status === 'ready' && loop.section === 'controlFlow');
+		assert.deepEqual(loop.records.map(r => r.kind), ['while']);
+		const all = await flow({ section: 'controlFlow' });
+		assert.ok(all.status === 'ready' && all.section === 'controlFlow');
+		assert.deepEqual(all.records.map(r => [r.kind, r.bodyOperatorCount]), [['if', 1], ['while', 1], ['try', 2]]);
+		assert.strictEqual(loop.records[0], all.records[1]);
+	});
+
 	test('F4/F7/B2: directions, selected row sources, direct calls inside RHS, before/read only',async()=>{
 		const text=method('Var Local;\nLocal=Table.Total();\nTable.Add().Field=2;\nFor Each Row In Table Do\n'+
 			'If Row.Field < 10 Then\nRow.Field=10;\nEndIf;\nRow.After=1;\nIf Flag Then\nEscape(Row);\nEndIf;\nRow.Field=0;\nEndDo;', 'Procedure Work(Cancel)');
@@ -201,6 +281,42 @@ suite('Task 113: адресные факты и реальные пользов�
 			assert.deepEqual([result.records[0].methodExported, result.records[0].methodAnnotated], flags);
 		}
 	});
+	test('F7: защищённая часть внешней попытки охватывает обработчик внутренней', async () => {
+		const { calls } = harness(method([
+			'Try', 'Try', 'Inner();', 'Except', 'Caught();', 'EndTry;',
+			'Except', 'Try', 'Retry();', 'Except', 'Fallback();', 'EndTry;', 'EndTry;', 'After();',
+		].join('\n')));
+		for (const [flow, expected] of [
+			[{}, ['Inner', 'Caught', 'Retry', 'Fallback', 'After']],
+			[{ excludeProtectedTryBody: true }, ['Fallback', 'After']],
+		] as const) {
+			const result = await calls({ resolve: 'direct', flow });
+			assert.equal(result.status, 'ready');
+			assert.deepEqual(result.records.map(r => r.calleeName), expected);
+		}
+	});
+
+	test('#119: вложенное тело наследует конец заголовка ближайшего цикла', () => {
+		const { ix } = harness(method([
+			'While Flag Do', 'If A Then', 'For Each X In Items Do', 'If B Then Work(); EndIf;',
+			'EndDo;', 'Else', 'Other();', 'EndIf;', 'EndDo;',
+		].join('\n')));
+		const outer = ix.bodies[1].headerEnd.codeIndex, inner = ix.bodies[3].headerEnd.codeIndex;
+		assert.deepEqual(ix.loopEntry, [undefined, outer, outer, inner, inner, outer]);
+	});
+
+	test('F7: заголовок For Each принадлежит циклу даже без фазы вызова', async () => {
+		const { calls } = harness(method('For Each X In Headers() Do Work(); EndDo; After();'));
+		const full = await calls({ resolve: 'direct', flow: {} });
+		assert.equal(full.status, 'ready');
+		assert.deepEqual(full.records.map(r => [r.calleeName, r.loop?.phase]),
+			[['Headers', undefined], ['Work', 'body'], ['After', undefined]]);
+		assert.equal(full.records[0].loop, undefined);
+		const filtered = await calls({ resolve: 'direct', flow: { excludeLoops: true } });
+		assert.equal(filtered.status, 'ready');
+		assert.deepEqual(filtered.records.map(r => r.calleeName), ['After']);
+	});
+
 	test('C1–6: thresholds, nested count, tail and preserved result; no metadata',async()=>{
 		const six='A();B();C();D();E();F();', guard=(x:string)=>'If Flag Then\n'+x+'\nEndIf;';
 		const table:[string,number,number][]=[[method(guard(six)),6,1],[method(guard(six)),7,0],[method(guard('P();'.repeat(5))),6,0],
@@ -297,6 +413,43 @@ suite('Task 122: общее окончание ветвей Если', () => {
 		]);
 	});
 
+	test('A5/A6: выход и объявление внутри соседних условий и за ними', async () => {
+		const rows = [
+			[1, 15, 17], [2, 4, 6], [8, 10, 12],
+		] as const;
+		for (const [event, position, expected] of [
+			['Return;', 0, [true, false, false]], ['Return;', 1, [true, true, false]], ['Return;', 2, [true, false, true]],
+			['Var V;', 0, [null, false, false]], ['Var V;', 1, [null, null, false]], ['Var V;', 2, [null, false, null]],
+		] as const) {
+			const prefix = (i: number) => (position === i ? event : '') + '\n' + pair;
+			const text = method(condition([condition(prefix(1)), condition(prefix(2)), prefix(0)].join('\n')));
+			const actual = await facts(text);
+			assert.deepEqual(actual.map(f => [f.keywordRange, f.hasExplicitExit, f.branchRanges]),
+				rows.flatMap(([start, first, last], i) => expected[i] === null ? [] : [[
+					range(start, 0, start, 2), expected[i], [range(first, 0, first, 8), range(last, 0, last, 8)],
+				]]), text);
+		}
+	});
+
+	test('A5: ветви с несмежными ID сохраняют псевдоним, диапазоны и операторы дочерних условий', async () => {
+		const { flow } = harness(method([
+			'R = Table[0];', 'If Flag Then', 'If Nested Then Work(); EndIf;', 'R.F = 1;',
+			'ElsIf Next Then', 'R.F = 1;', 'Else', 'If Other Then Work2(); EndIf;', 'R.F = 1;', 'EndIf;',
+		].join('\n')));
+		const tails = await flow({ section: 'branchTails' });
+		assert.ok(tails.status === 'ready' && tails.section === 'branchTails');
+		const lines = [4, 6, 9];
+		assert.deepEqual(tails.records.map(r => r.branchRanges), [lines.map(line => range(line, 0, line, 7))]);
+		const mutations = await flow({ section: 'mutations' });
+		assert.ok(mutations.status === 'ready' && mutations.section === 'mutations');
+		assert.deepEqual(mutations.records.filter(r => r.target.memberName === 'F').map(r =>
+			[r.operation, r.target.rootKind, r.target.rootName, r.target.rowOwner?.name, r.location.range]),
+			lines.map(line => ['assign', 'row', 'R', 'Table', range(line, 2, line, 3)]));
+		const control = await flow({ section: 'controlFlow', filter: { topLevel: true } });
+		assert.ok(control.status === 'ready' && control.section === 'controlFlow');
+		assert.deepEqual(control.records.map(r => [r.branches, r.bodyOperatorCount]), [[['then', 'elsif', 'else'], 7]]);
+	});
+
 	test('A6: явные выходы во всей конструкции и похожие лексемы', async () => {
 		const exits = ['Возврат;', 'Return;', 'If X Then Возврат 1; EndIf;', 'If X Then Return 1; EndIf;',
 			...['Прервать', 'Break', 'Продолжить', 'Continue'].map(exit => 'While X Do ' + exit + '; EndDo;'),
@@ -317,7 +470,7 @@ suite('Task 122: общее окончание ветвей Если', () => {
 		const body = condition(pair), good = method(body, 'Procedure Good()');
 		for (const bad of [
 			'~Here:\n' + body, 'Goto ~Here;\n' + body, '#Если Сервер Тогда\nX();\n#КонецЕсли\n' + body,
-			'A() B();\n' + body, condition('#Region Part\nX();\n#EndRegion\n' + pair),
+			body + '\nA() B();\n' + body, condition('#Region Part\nX();\n#EndRegion\n' + pair),
 			condition('&AtServer\n' + pair), condition('Var A;\n' + pair), condition('Перем А;\n' + pair),
 		]) {
 			const first = method(bad, 'Procedure Bad()');
@@ -330,6 +483,8 @@ suite('Task 122: общее окончание ветвей Если', () => {
 	});
 
 	test('A7: отмена в сравнении длинного оператора и повтор на том же индексе', () => {
+		const empty = harness('').ix;
+		assert.throws(() => branchTails(empty, () => { throw Error('cancelled'); }), /cancelled/u);
 		const args = 'A,'.repeat(256);
 		const index = (other: string) => harness(method(condition(
 			'Run(' + args + 'A);\n' + pair, 'Run(' + other + ');\n' + pair))).ix;

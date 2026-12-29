@@ -2573,8 +2573,10 @@ test('Task 104: public naming API empty requests, strict arguments and shared fi
 		return {...ref,id,path:script,fingerprint:fingerprint(script)};
 	};
 	const empty=await create('naming-empty',`
-		assert.deepEqual(await ctx.bsl.bodies({filter:{kinds:[]},include:{naming:true}}),
-			{status:'ready',uri:ctx.target.uri,sourceVersion:ctx.sourceVersion,records:[],namingStatus:{status:'ready'}});
+		for (const filter of [{kinds:[]},{regions:[]}]) {
+			assert.deepEqual(await ctx.bsl.bodies({filter,include:{naming:true}}),
+				{status:'ready',uri:ctx.target.uri,sourceVersion:ctx.sourceVersion,records:[],namingStatus:{status:'ready'}});
+		}
 		assert.deepEqual(await ctx.bsl.variables({names:false,rhs:false}),
 			{status:'ready',declarations:[],assignments:[]});
 		assert.deepEqual(await ctx.analyzeWords([]),{status:'ready',records:[]});`);

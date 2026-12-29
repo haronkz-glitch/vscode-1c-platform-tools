@@ -3,6 +3,7 @@ import type { BslCallFact, BslCallSide, BslExportFact } from '../../contracts/bs
 import type { RangeDto } from '../../contracts/diagnostics';
 import { metadataNameLiteral, platformMethod, type PlatformCall } from './platformCalls';
 import { createBranchTracker } from './branchTracker';
+import { appendGroup } from './orderedGroups';
 import { tokenStructure } from './tokenStructure';
 import type { BslAnalysisResult, BslCodeBody, BslCodeToken, BslModel, BslToken } from './types';
 
@@ -213,7 +214,7 @@ export function methodScope(m: Method, ix: Index, signatureOnly = false) {
 		method.parameters=() => { const out:NonNullable<FlowProviderExport['parameters']>[number][]=[];
 			signature(kind,{ts:header,pairs:new Map([[0,header.length-1]])},0,out); return out; };
 	}
-	return { method, params, declared, bareWrites, head, end, pairs };
+	return { method, params, declared, bareWrites, head, end, bodyId: m.constructIndex };
 }
 export const statementBoundary = (t?: BslToken) => !t || t.text === ';' || t.kind === 'preprocessor' || t.kind === 'annotation' ||
 	!!t.keyword && ['then', 'else', 'do', 'try', 'except', 'endif', 'enddo', 'endtry'].includes(t.keyword);
@@ -262,41 +263,32 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 	if (!analysis || analysis.status !== 'ready') { return { complete: !analysis, methods, calls }; }
 	const caller = prepared ?? createCallScopeIndex(analysis.model, check);
 	const ix = caller.index, { ts, pairs, context } = ix;
-	const scopes = analysis.model.bodies.filter((b): b is Method => b.kind === 'function' || b.kind === 'procedure').map(b => caller.scope(b));
-	const moduleVars = new Set<string>(), strictModuleVars = new Set<string>(), spanEnds = new Map(scopes.map(s => [s.head, s.end]));
+	const { bodies } = analysis.model;
+	const scopes: ReturnType<typeof methodScope>[] = [];
+	for (const body of bodies) {
+		check();
+		if (!('name' in body)) { continue; }
+		const scope = caller.scope(body);
+		scopes.push(scope);
+		appendGroup(methods, scope.method.name.toLowerCase(), scope.method);
+	}
+	const moduleVars = new Set<string>(), strictModuleVars = new Set<string>();
+	let nextScope = 0;
 	for (let i = 0; i < ts.length; i++) {
-		check(); if (spanEnds.has(i)) { i = spanEnds.get(i)!; continue; }
+		check();
+		const scope = scopes[nextScope];
+		if (scope?.head === i) { i = scope.end; nextScope++; continue; }
 		if (/^(?:перем|var)$/iu.test(ts[i].text)) { variableNames(ts, i, moduleVars, strictModuleVars); }
 	}
-	const nested = new Set<number>(), nesting = new Int32Array(ts.length + 1);
 	type Loop = NonNullable<CallSite['loop']>;
-	const pushLoop = new Map<number, Loop>(), whileBody = new Map<number, Loop>(), popLoop = new Set<number>();
-	// A straight-line alias is sound only outside branching/loops; invalidate after a potentially by-ref use.
-	for (const b of analysis.model.bodies) {
-		if (b.kind !== 'procedure' && b.kind !== 'function') {
-			const start = b.headerStart.codeIndex, end = b.boundary.codeIndex;
-			nested.add(start); nested.add(end); nesting[start]++; nesting[end]--;
-			if (b.kind === 'for' || b.kind === 'while') {
-				const body: Loop = { id: b.constructIndex, kind: b.kind, keywordRange: b.headerStart.range, phase: 'body' };
-				const headerEnd = b.headerEnd.codeIndex;
-				if (b.kind === 'for') { pushLoop.set(headerEnd, body); }
-				else { pushLoop.set(start, { ...body, phase: 'condition' }); whileBody.set(headerEnd, body); }
-				popLoop.add(end);
-			}
-		}
-	}
-	for (let i = 1; i < ts.length; i++) { nesting[i] += nesting[i - 1]; }
 	let complete = ix.complete;
-	for (const {method} of scopes) {
-		const key = method.name.toLowerCase(), defs = methods.get(key) ?? [];
-		defs.push(method); methods.set(key, defs);
-	}
 	for (const s of scopes) {
 		const { method, params, declared, bareWrites, head, end } = s;
 		const moduleNames = method.noContext ? noNames : moduleVars;
 		const writes = new Set<string>(), aliases = new Map<string, CallExpression>();
 		const invalidate = new Map<number, Set<string>>();
 		const loops: Loop[] = [];
+		let depth = 0, nextBody = s.bodyId + 1;
 		function bound(x: CallExpression): CallExpression {
 			if (x.type !== 'path') { return x; }
 			const root = x.root.toLowerCase(), alias = aliases.get(root);
@@ -305,20 +297,43 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 		}
 		for (let i = head + 1; i < end; i++) {
 			check(); const t = ts[i], prev = ts[i - 1];
-			if (popLoop.has(i)) { loops.pop(); }
-			const push = pushLoop.get(i), body = whileBody.get(i);
-			if (push) { loops.push(push); }
-			if (body) { loops[loops.length - 1] = body; }
-			for (const v of invalidate.get(i) ?? []) { aliases.delete(v); }
-			if (t.kind === 'preprocessor' || nested.has(i)) { aliases.clear(); }
-			const first = i === head + 1 || statementBoundary(prev);
-			if (t.keyword === 'for') {
-				const v = /^(?:each|каждого)$/iu.test(ts[i + 1]?.text ?? '') ? ts[i + 2] : ts[i + 1];
-				if (identifier(v)) { writes.add(lower(v)); aliases.delete(lower(v)); }
+			if (prev.text === ')' && invalidate.size) {
+				const escapes = invalidate.get(i);
+				if (escapes) {
+					for (const v of escapes) { aliases.delete(v); }
+					invalidate.delete(i);
+				}
 			}
+			if (t.keyword) {
+				switch (t.keyword) {
+					case 'if': case 'for': case 'while': case 'try':
+						if (t.keyword === 'while') {
+							loops.push({ id: nextBody, kind: 'while', keywordRange: t.range, phase: 'condition' });
+						} else if (t.keyword === 'for') {
+							const v = /^(?:each|каждого)$/iu.test(ts[i + 1]?.text ?? '') ? ts[i + 2] : ts[i + 1];
+							if (identifier(v)) { writes.add(lower(v)); }
+						}
+						nextBody++; depth++; aliases.clear(); break;
+					case 'elsif': case 'else': case 'except':
+						nextBody++; aliases.clear(); break;
+					case 'do': {
+						// No other body can open between the loop keyword and Do.
+						const id = nextBody - 1, body = bodies[id], keywordRange = body.headerStart.range;
+						if (body.kind === 'for') { loops.push({ id, kind: 'for', keywordRange, phase: 'body' }); }
+						else { loops[loops.length - 1] = { id, kind: 'while', keywordRange, phase: 'body' }; }
+						break;
+					}
+					case 'endif': case 'enddo': case 'endtry':
+						if (t.keyword === 'enddo') { loops.pop(); }
+						depth--; aliases.clear(); break;
+				}
+			} else if (t.kind === 'preprocessor') {
+				aliases.clear();
+			}
+			const first = i === head + 1 || statementBoundary(prev);
 			if (first && identifier(t) && ts[i + 1]?.text === '=') {
 				const n = lower(t), reassigned = writes.has(n); writes.add(n); aliases.delete(n);
-				if (!reassigned && !params.has(n) && !moduleNames.has(n) && !context[i] && !nesting[i]) {
+				if (!reassigned && !params.has(n) && !moduleNames.has(n) && !context[i] && depth === 0) {
 					let tail = i + 2;
 					// Find a statement terminator without traversing nested expressions.
 					while (tail < end && ts[tail].text !== ';' && !ts[tail].keyword && ts[tail].kind !== 'preprocessor' &&

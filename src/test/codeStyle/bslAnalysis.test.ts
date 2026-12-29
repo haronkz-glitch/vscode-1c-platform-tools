@@ -83,17 +83,30 @@ suite('Code Style: общая структурная модель BSL', () => {
 			assert.deepEqual(model.lines, lines);
 			assert.deepEqual(model.nonBlankPrefix, [0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11]);
 			assert.deepEqual(model.tokens.filter(t => t.keyword).map(t => t.keyword), ['async', 'function', 'export', 'endfunction']);
+			assert.deepEqual(model.codeTokens.filter(t => t.range.start.line === 7).map(t => t.text),
+				['If', '(', ')', ';', 'Goto', '~', 'EndIf', ';']);
 			assert.deepEqual(model.tokens.filter(t => t.kind !== 'word' && t.kind !== 'symbol').map(t => [t.kind, t.text]), [
 				['annotation', '&AtClient'], ['comment', '// текст 😀'], ['string', '"EndIf ""a"" 😀'],
 				['comment', '// " между фрагментами'], ['string', '|#Delete"'], ['date', "'20261128'"],
 				['comment', '// метод'], ['preprocessor', '#Область Demo'], ['preprocessor', '#КонецОбласти'],
 			]);
 			assert.equal(model.tokens[0].range.start.character, 2);
+			let index = 0;
 			for (const token of model.tokens) {
+				if (token.kind === 'symbol' || token.text === 'If' || token.text === 'EndIf') {
+					assert.ok(!Object.hasOwn(token, 'keyword'), token.text);
+				}
+				if (token.kind === 'comment') {
+					assert.ok(!Object.hasOwn(token, 'codeIndex'));
+				} else {
+					assert.equal(token.codeIndex, index);
+					assert.strictEqual(token, model.codeTokens[index++]);
+				}
 				const { start, end } = token.range;
 				assert.equal(start.line, end.line);
 				assert.equal(model.lines[start.line].slice(start.character, end.character), token.text);
 			}
+			assert.equal(index, model.codeTokens.length);
 			assertDeepFrozen(model);
 		}
 	});
@@ -104,13 +117,23 @@ suite('Code Style: общая структурная модель BSL', () => {
 	});
 
 	test('Причины пропуска представляют весь модуль, пустой модуль пригоден для анализа', () => {
-		assert.deepEqual(modelOf('').bodies, []);
+		for (const text of ['', 'X = 1;']) {
+			const { bodies, tokens, codeTokens } = modelOf(text);
+			assert.deepEqual(bodies, []);
+			assert.ok(Object.isFrozen(tokens) && Object.isFrozen(codeTokens));
+			assert.notStrictEqual(tokens, codeTokens);
+			assert.equal(tokens.length, text ? 4 : 0);
+			assert.equal(codeTokens.length, tokens.length);
+			tokens.forEach((token, i) => assert.strictEqual(token, codeTokens[i]));
+		}
 		assert.deepEqual(modelOf('#Unknown Directive').bodies, []);
 		for (const [text, reason] of [
 			['A = "незакрытая', 'incomplete'], ["D = '2012", 'incomplete'], ['Function F()', 'incomplete'],
 			['Procedure ()\nEndProcedure', 'incomplete'], ['Функция Если()\nКонецФункции', 'incomplete'],
 			['If A(B Then', 'incomplete'], ['If A; Then', 'incomplete'], ['#If X Then', 'incomplete'],
 			['If X Then\nEndDo', 'ambiguous-structure'], ['Try\nEndTry', 'ambiguous-structure'],
+			['EndIf;', 'ambiguous-structure'], ['EndIf;\nX = "open', 'incomplete'],
+			['If X Then\nProcedure P()\nEndProcedure\nEndIf;', 'ambiguous-structure'],
 			['Try\nExcept\nExcept\nEndTry', 'ambiguous-structure'],
 			['If X Then\nElse\nElsIf Y Then\nEndIf', 'ambiguous-structure'],
 			['Procedure F()\nProcedure G()\nEndProcedure\nEndProcedure', 'ambiguous-structure'],

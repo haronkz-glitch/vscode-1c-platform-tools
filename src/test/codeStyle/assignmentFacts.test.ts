@@ -30,7 +30,7 @@ suite('Code Style: общие факты присваивания BSL (#100)', (
 		assert.ok(r.assignments.every(f => f.rhsCertain === (f.rhsType !== undefined)));
 	});
 	test('parameter/module/local lookup is exact, independent of case and local to its method', () => {
-		const r = facts('Var A, Б Export;', '&AtClient', 'Function One(Val Name=Get(1,2), Второй=0)',
+		const r = facts('Var A, Б Export;', '&AtClient', 'Function One(Val Name=Get(1,2), // default', 'Второй=0) Export',
 			'Var Лок, X;', 'nAmE = New Array; ВТОРОЙ = 1; x = 2; б = 3; У = 4;', 'EndFunction',
 			'Procedure Two()', 'Name = New Array; x = 1; a = 1;', 'EndProcedure',
 			'&НаСервереБезКонтекста', 'Процедура Три()', 'Имя = 0;', 'КонецПроцедуры', 'Вне = 0;');

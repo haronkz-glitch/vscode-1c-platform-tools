@@ -17,8 +17,10 @@ suite('Task 104 neutral variable name facts', () => {
 	test('declarations, parameters, lexical scopes and iterator bindings; no form-only side masks', () => {
 		const result = facts(`Var модуль, _Флаг;
 #If ThinClient Then
-Procedure One(Val Контрагент, П = Get(1, 2))
+Procedure One(Val Контрагент, // parameter
+	П = Get(1, 2)) Export
 	Var i, МассивДокументов;
+	Контрагент = П;
 	For i = 1 To 3 Do
 		МассивДокументов = New Structure;
 	EndDo;
@@ -39,11 +41,12 @@ EndProcedure`);
 		]);
 		assert.equal(result.declarations[4].scopeKey,result.declarations[6].scopeKey);
 		assert.deepEqual(result.assignments.map(f => [f.name,f.explicitBinding]), [
-			['МассивДокументов','local-variable'], ['модуль','module-variable'], ['П','parameter'], ['ДокументСсылка','none'],
+			['Контрагент','parameter'], ['МассивДокументов','local-variable'], ['модуль','module-variable'],
+			['П','parameter'], ['ДокументСсылка','none'],
 		]);
-		assert.equal(result.assignments[1].scopeKey,'module');
-		assert.notEqual(result.assignments[2].scopeKey,result.assignments[3].scopeKey);
-		assert.equal(result.assignments[0].rhsForm?.kind,'constructor');
+		assert.equal(result.assignments[2].scopeKey,'module');
+		assert.notEqual(result.assignments[3].scopeKey,result.assignments[4].scopeKey);
+		assert.equal(result.assignments[1].rhsForm?.kind,'constructor');
 	});
 	test('ambiguous and conditional bindings, no-context module scope, interception', () => {
 		const result = facts(`Var М;
