@@ -2686,7 +2686,7 @@ test('#148: form state rule in actual Compute, selected form model only after BS
 	const pool=open(t,1);await pool.start();
 	const file=path.resolve(__dirname,'../../../user-rules/form-element-state-management.js');
 	const {rule}=exportedRule(require(file));
-	assert.equal(rule.minPlatformToolsVersion,'0.9.40-rev26');
+	assert.equal(rule.minPlatformToolsVersion,'0.9.40-rev25');
 	assert.deepEqual(rule.sourceKinds,['form']);
 	assert.deepEqual(prepareRuleSelection({mode:'full',projectRoot:task.project.root},[rule])(task.target),[]);
 	const formUri=pathToFileURL(path.resolve('Данные теста','Form.xml')).href;

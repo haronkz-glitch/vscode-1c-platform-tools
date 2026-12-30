@@ -1,6 +1,3 @@
-import * as versionModule from '../../features/codeStyle/core/ruleCatalog/ruleVersions';
-import * as ruleContracts from '../../features/codeStyle/contracts/rule';
-import { loadRuleValidator } from './userRuleImportFixture';
 import * as assert from 'node:assert';
 import { readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -94,7 +91,7 @@ suite('Code Style: реестры', () => {
 			const { rule } = exportedRule(createRequire(__filename)(fixturePath('../../../user-rules', file)));
 			assert.equal(rule.id + '.js', file);
 			const newRule=rule.id==='form-element-state-management';
-			assert.equal(rule.minPlatformToolsVersion, newRule?'0.9.40-rev26':'0.9.40-rev19', file);
+			assert.equal(rule.minPlatformToolsVersion, newRule?'0.9.40-rev25':'0.9.40-rev19', file);
 			assert.ok(rule.changes.startsWith(rule.version + ' '), file);
 			const migrated = rule.requires.some(method => method.startsWith('bsl.') || method.startsWith('sdbl.'));
 			if (!newRule) { assert.equal(migrated, rule.version.endsWith('.1'), file); }
@@ -115,9 +112,6 @@ suite('Code Style: реестры', () => {
 			'1.2.0': ['right-delete', 'right-interactive-delete', 'right-predefined-data-deletion', 'right-related-role-consistency'],
 			'1.3.0': ['right-subordinate-register-update'],
 		});
-		const newRule=scripts.find(r=>r.id==='form-element-state-management');assert.ok(newRule);
-		const previous=await loadRuleValidator(ruleContracts,{...versionModule,PLATFORM_TOOLS_VERSION:'0.9.40-rev25'});
-		assert.throws(()=>previous.validateRule(newRule),/minPlatformToolsVersion.*rev26/u);
 		registry.addUserRules(scripts);
 		for (const definition of registry.list()) {
 			assert.equal(definition.apiVersion, 3, definition.id);

@@ -335,7 +335,7 @@ function diagnose(records,facts,form,uri,check) {
 
 /** @satisfies {import('../docs/code-style-authoring/code-style').RuleDefinition} */
 module.exports = {
-	apiVersion:3,id:'form-element-state-management',version:'1.0.0',minPlatformToolsVersion:'0.9.40-rev26',
+	apiVersion:3,id:'form-element-state-management',version:'1.0.0',minPlatformToolsVersion:'0.9.40-rev25',
 	execution:'worker',requires:['bsl.flow','analyzeForm','metadata.owner','metadata.properties','checkCancellation'],
 	title:'Централизованное управление элементами формы',
 	description:'Проверяет, что видимость, доступность и режим просмотра элементов управляемой формы устанавливаются в центральных процедурах.',
