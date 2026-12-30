@@ -39,13 +39,33 @@ export const propertyChecks = {
 	'commonModule.returnValuesReuse': oneOf('DONT_USE', 'DURING_REQUEST', 'DURING_SESSION'),
 };
 
-export type MetadataPropertyPath = keyof typeof propertyChecks | `scalars.${string}`;
+const listChoice = ['defaultListForm','defaultChoiceForm','auxiliaryListForm','auxiliaryChoiceForm'] as const;
+const groupedListChoice = [...listChoice,'defaultFolderChoiceForm','auxiliaryFolderChoiceForm'] as const;
+const formRoleFields = {
+	catalog:groupedListChoice, chartOfCharacteristicTypes:groupedListChoice,
+	document:listChoice, businessProcess:listChoice, chartOfAccounts:listChoice, chartOfCalculationTypes:listChoice,
+	enumeration:listChoice, exchangePlan:listChoice, task:listChoice,
+	register:['defaultListForm','auxiliaryListForm'], documentJournal:['defaultForm','auxiliaryForm'],
+} as const;
+type FormRolePath = { [K in keyof typeof formRoleFields]: `${K}.${(typeof formRoleFields)[K][number]}` }[keyof typeof formRoleFields];
+const formRolePaths = new Set<string>(Object.entries(formRoleFields).flatMap(([block,fields])=>fields.map(f=>block+'.'+f)));
+export const formRolePath = (path:string) => formRolePaths.has(path);
+export function validFormRoleValue(kind:string,owner:string,path:string,value:unknown) {
+	const block=path.split('.')[0];
+	const supported=block==='register' ? ['InformationRegister','AccumulationRegister'].includes(kind)
+		: block==='enumeration' ? kind==='Enum' || kind==='Enumeration' : block.toLowerCase()===kind.toLowerCase();
+	if (!supported) { return false; }
+	if (value===null || value==='') { return true; }
+	return typeof value==='string' && (value.toLowerCase().startsWith(owner.toLowerCase()+'.form.') &&
+		metadataIdentifier.test(value.slice(owner.length+6)) || /^CommonForm\.[_\p{L}][\p{L}\p{M}\p{N}_]*$/iu.test(value));
+}
+export type MetadataPropertyPath = keyof typeof propertyChecks | FormRolePath | `scalars.${string}`;
 export const metadataIdentifier = /^[\p{L}_][\p{L}\p{M}\p{N}_]*$/u;
 const reserved = /^(?:uuid|objectBelonging|extendedConfigurationObject|prototype|constructor|__proto__)$/iu;
 
 export function validPropertyPath(path: unknown): path is MetadataPropertyPath {
 	if (typeof path !== 'string') { return false; }
-	if (Object.hasOwn(propertyChecks, path)) { return true; }
+	if (Object.hasOwn(propertyChecks, path) || formRolePath(path)) { return true; }
 	if (!path.startsWith('scalars.')) { return false; }
 	const field = path.slice('scalars.'.length);
 	return metadataIdentifier.test(field) && !reserved.test(field);

@@ -93,6 +93,7 @@ export interface RuleContext<O extends RuleOptions = Record<never, never>> {
 declare const formFields: {
 	readonly items: readonly ['title','dataPath','commandRef','attached','additionSource','properties','structuredProperties','propertyFacts'];
 	readonly attributes: readonly ['title','types','main','savedData','dynamicList','propertyFacts'];
+	readonly rootAttributes: readonly ['types','main','dynamicListPresent'];
 	readonly commands: readonly ['title','toolTip','action'];
 	readonly parameters: readonly ['types','keyParameter'];
 	readonly events: readonly ['handler','callType'];
@@ -106,6 +107,7 @@ declare const formFields: {
 declare const formFilters: {
 	readonly items: readonly ['keys','names','types','parentKeys','propertyNames'];
 	readonly attributes: readonly ['keys','names','parentKeys','types','propertyNames'];
+	readonly rootAttributes: readonly [];
 	readonly commands: readonly ['keys','names'];
 	readonly parameters: readonly ['keys','names'];
 	readonly events: readonly ['keys','names','ownerKeys'];
@@ -213,6 +215,7 @@ export interface FormRecord {
 	readonly structuredProperties?: Readonly<Record<string, unknown>>;
 	readonly types?: MetadataTypeDescription;
 	readonly main?: boolean;
+	readonly dynamicListPresent?:true;
 	readonly savedData?: boolean;
 	readonly dynamicList?: Readonly<Record<string, unknown>>;
 	readonly action?: string;
@@ -265,7 +268,7 @@ export type FormPart<S extends FormSection = FormSection> = {
 		: S extends 'dataPaths'
 			? FormDataPathFact
 			: S extends 'contextAssignments' ? FormContextAssignmentFact : S extends 'callArguments' ? FormCallArgumentFact : S extends 'dynamicListFields' ? FormDynamicListFact : FormRecord)[];
-};
+} & (S extends 'rootAttributes' ? { readonly rootsComplete:boolean; readonly mainCertain:boolean } : {});
 export type FormPublicPart = { [S in FormSection]: FormPart<S> }[FormSection];
 export interface FormAnalysisResult extends FormIdentity {
 	readonly parts: readonly FormPublicPart[];
@@ -516,7 +519,15 @@ export interface MetadataAlternativeSelection {
 }
 export type MetadataMembersSelection = { readonly select: 'names' } |
 	{ readonly select: 'presence' | 'types'; readonly names: readonly string[] };
+type FormListChoice = 'defaultListForm'|'defaultChoiceForm'|'auxiliaryListForm'|'auxiliaryChoiceForm';
+type FormGroupedListChoice = FormListChoice|'defaultFolderChoiceForm'|'auxiliaryFolderChoiceForm';
+type FormRolePath =
+	| `${'catalog'|'chartOfCharacteristicTypes'}.${FormGroupedListChoice}`
+	| `${'document'|'businessProcess'|'chartOfAccounts'|'chartOfCalculationTypes'|'enumeration'|'exchangePlan'|'task'}.${FormListChoice}`
+	| `register.${'defaultListForm'|'auxiliaryListForm'}`
+	| `documentJournal.${'defaultForm'|'auxiliaryForm'}`;
 export type MetadataPropertyPath =
+	| FormRolePath
 	| 'constant.type'
 	| 'catalog.codeLength' | 'catalog.codeType' | 'catalog.descriptionLength' | 'catalog.hierarchical'
 	| 'catalog.hierarchyType' | 'catalog.limitLevelCount' | 'catalog.levelCount' | 'catalog.foldersOnTop'
@@ -1689,6 +1700,7 @@ export type BslCallsResult =
 		| 'unsupported-preprocessor' | 'worker-required' };
 
 export type BslFlowSelection =
+    | BslPathAssignmentsSelection
     | BslLocalPatternsSelection
     | {readonly section:'mutations'; readonly filter?: {
         readonly methodNames?:readonly string[];
@@ -1699,6 +1711,48 @@ export type BslFlowSelection =
         readonly kinds?:readonly ('if'|'for'|'while'|'try')[];
         readonly topLevel?:true;
       }};
+/** Simple, syntactic paths only. No runtime type or member-existence claims. */
+export interface BslPathAssignmentsSelection {
+    readonly section: 'pathAssignments';
+    readonly filter?: { readonly methodNames?: readonly string[]; readonly memberNames?: readonly string[] };
+    readonly include?: { readonly context?: true; readonly prefixMembers?: readonly string[] };
+}
+export interface BslPathAssignment {
+    readonly methodKey: string;
+    readonly bodyId: number;
+    readonly ordinal: number;
+    readonly target: readonly string[];
+    readonly value?: readonly string[];
+    readonly location: IssueLocation;
+    readonly index: number;
+}
+export interface BslPathMethod {
+    readonly key: string;
+    readonly name: string;
+    readonly kind: 'procedure' | 'function';
+    readonly bodyId: number;
+    readonly parameters: readonly string[];
+    readonly shadows: readonly string[];
+    readonly iterators: readonly string[];
+    readonly noContext: boolean;
+    readonly side: BslCallFact['callerSide'];
+    readonly exported: boolean;
+    readonly certain: boolean;
+}
+export interface BslPathContext {
+    readonly complete: boolean;
+    readonly moduleNames: readonly string[];
+    readonly methods: readonly BslPathMethod[];
+    readonly bareAssignments: readonly BslPathAssignment[];
+    readonly calls: readonly {
+        readonly callerKey: string; readonly calleeKey?: string;
+        readonly range: RangeDto; readonly index: number; readonly end: number;
+        readonly arguments: readonly { readonly index: number; readonly path?: readonly string[];
+            readonly byValue: boolean; readonly afterCall?:true }[];
+    }[];
+    readonly uses: readonly { readonly methodKey: string; readonly path: readonly string[];
+        readonly range: RangeDto; readonly index: number }[];
+}
 export type BslFlowSkipped<S extends BslFlowSelection['section'] = BslFlowSelection['section']> = {
     readonly status:'skipped'; readonly section:S;
     readonly reason:'not-applicable'|'incomplete'|'ambiguous-structure'|'unsupported-preprocessor'|'worker-required'};
@@ -1869,6 +1923,8 @@ export type BslMemberAccessesResult =
 		readonly records: readonly BslMemberAccess[]; readonly incomplete: readonly UncheckedReason[] };
 
 type FlowResults = {
+	pathAssignments: { readonly status:'ready'; readonly section:'pathAssignments'; readonly records:readonly BslPathAssignment[];
+		readonly uri?:string; readonly sourceVersion?:string; readonly complete:boolean; readonly context?:BslPathContext };
 	mutations: FlowReady<'mutations', BslMutationFact>;
 	controlFlow: FlowReady<'controlFlow', BslControlFlowFact>;
 	branchTails: FlowReady<'branchTails', BslBranchTailFact>;

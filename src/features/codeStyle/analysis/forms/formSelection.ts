@@ -8,7 +8,7 @@ import {
 	type FormSelection,
 } from '../../contracts/form';
 import { dynamicListPart } from './dynamicListFields';
-import { noPropertySources,partialFact,getFormProperty,itemIdentity,attributeIdentity,unknownFact,type PropertySources } from './formProperties';
+import { dynamicListRoot,noPropertySources,partialFact,getFormProperty,itemIdentity,attributeIdentity,unknownFact,type PropertySources } from './formProperties';
 import type { CancellationToken } from 'vscode';
 import { checkCancellation } from '../../core/sourceError';
 import { typeDescription } from '../metadata/resolveTypes';
@@ -93,6 +93,21 @@ export function selectFormParts(
 			check();
 			if (!partNeedsRead(p)) {
 				return { section: p.section, records: [], coverage: {...coverage(p,true,[]),...((p.section==='callArguments'||p.section==='dynamicListFields')&&{unscopedReasons:[]})} };
+			}
+			if (p.section==='rootAttributes') {
+				const fields:readonly string[]=p.fields ?? formFields.rootAttributes;
+				const records:FormRecord[]=[];
+				let mains=0;
+				for (const r of model.records('attributes')) {
+					check();
+					if (r.parentKey!==undefined || !r.name) { continue; }
+					if (r.source.main===true) { mains++; }
+					records.push({key:r.key,name:r.name,...(fields.includes('types') && {types:typeDescription(r.source.type)}),
+						...(fields.includes('main') && {main:r.source.main===true}),
+						...(fields.includes('dynamicListPresent') && dynamicListRoot(r) && {dynamicListPresent:true as const})});
+				}
+				const rootsComplete=model.complete('attributes'), mainCertain=rootsComplete && mains<=1;
+				return {section:p.section,records,rootsComplete,mainCertain,coverage:coverage(p,mainCertain,records)};
 			}
 			if(p.section==='dynamicListFields'){return dynamicListPart(model,p,sources,check);}
 			if (p.section === 'contextAssignments' || p.section==='callArguments') {

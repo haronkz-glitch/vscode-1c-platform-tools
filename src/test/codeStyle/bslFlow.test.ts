@@ -38,7 +38,12 @@ function harness(text:string, provider=def) {
 			properties:{kind:'CommonModule',internalName:name,commonModule:{server:true,global:false,serverCall:false,clientManagedApplication:false,clientOrdinaryApplication:true,externalConnection:true}}};},
 			resolveType:async()=>{refs++;return {status:'ready',complete:true,type:{complete:true,alternatives:[{kind:'reference',object:obj}]}};},
 			owner:noReads,members:noReads} as unknown as BslCallRouteServices['metadata']};
-	const flow = (selection: BslFlowSelection) => projectFlow(normalizeBslFlowSelection(selection), ix, () => facts, services);
+	const flow = (selection: BslFlowSelection) => {
+		const normalized=normalizeBslFlowSelection(selection);
+		assert.notEqual(normalized.section,'pathAssignments');
+		if (normalized.section==='pathAssignments') { throw Error('unexpected section'); }
+		return projectFlow(normalized, ix, () => facts, services);
+	};
 	const calls = (input: unknown) => {
 		const selection = normalizeBslCallsSelection(input);
 		assert.ok(selection.flow);

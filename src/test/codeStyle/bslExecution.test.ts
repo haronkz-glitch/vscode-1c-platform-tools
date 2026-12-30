@@ -32,6 +32,7 @@ import * as vscode from 'vscode';
 import * as callFacts from '../../features/codeStyle/analysis/bsl/callFacts';
 import * as callArguments from '../../features/codeStyle/analysis/forms/callArguments';
 import * as assignmentFacts from '../../features/codeStyle/analysis/bsl/assignmentFacts';
+import * as pathAssignments from '../../features/codeStyle/analysis/bsl/pathAssignments';
 import * as assignmentScopes from '../../features/codeStyle/analysis/bsl/assignmentScopes';
 import * as assignmentSelection from '../../features/codeStyle/analysis/forms/assignmentSelection';
 import * as platformFormContext from '../../features/codeStyle/analysis/forms/platformFormContext';
@@ -204,6 +205,7 @@ suite('Code Style: общий контекст BSL', () => {
 				},
 			},
 			'../ruleApi/bslFlowSelection': flowSelection, '../analysis/bsl/flowIndex': flowIndexApi,
+			'../analysis/bsl/pathAssignments':pathAssignments,
 			'../ruleApi/targetBslFlow': { ...flowApi,
 				computeMemberAccesses: (...args: Parameters<typeof flowApi.computeMemberAccesses>) => {
 					memberComputations++;
@@ -929,13 +931,18 @@ suite('Code Style: общий контекст BSL', () => {
 		const uri = projects.fileUri(path.join(e.dir, 'Form.xml')), moduleUri = projects.fileUri(path.join(e.dir, 'Module.bsl'));
 		const target = { ...e.target, sourceKind: 'form' as const, uri, form: { own: true, descriptorUri: uri, moduleUri } };
 		const data = { project:e.project, target, targetUri:uri, sourceVersion:'form-v1', prefetched:{} };
-		const refs = ['empty','unmatched'].map(id => ({ id, definitionRevision:1, settings:effective }));
+		const refs = ['empty','unmatched','paths'].map(id => ({ id, definitionRevision:1, settings:effective }));
 		const reads: string[] = [];
 		const pairs = await targetRunner.runTarget(data, refs, ({ id }) => rule(id, { async check(ctx) {
 			const empty = id === 'empty';
-			const result = await ctx.bsl.calls({ resolve:'direct', flow:{}, filter:{ calleeNames:empty ? [] : ['Missing'] } });
-			assert.deepEqual(result, { status:'ready', complete:true, records:[], providers:[],
-				uri:empty ? uri : moduleUri, sourceVersion:empty ? 'form-v1' : 'module-v2' });
+			if (id!=='paths') {
+				const result = await ctx.bsl.calls({ resolve:'direct', flow:{}, filter:{ calleeNames:empty ? [] : ['Missing'] } });
+				assert.deepEqual(result, { status:'ready', complete:true, records:[], providers:[],
+					uri:empty ? uri : moduleUri, sourceVersion:empty ? 'form-v1' : 'module-v2' });
+			}
+			const paths=await ctx.bsl.flow({section:'pathAssignments',filter:{memberNames:empty?[]:['Missing']}});
+			assert.deepEqual(paths,{status:'ready',section:'pathAssignments',complete:true,records:[],
+				...(!empty && {uri:moduleUri,sourceVersion:'module-v2'})});
 			return [];
 		} }), token, () => token, async (id, request) => {
 			if (request.kind === 'resolveLocations') { return request.uris.map(u => [u,u] as [string,string]); }
@@ -946,7 +953,7 @@ suite('Code Style: общий контекст BSL', () => {
 		});
 		assert.deepEqual(reads, ['unmatched']);
 		assert.deepEqual(pairs.map(p => [p.status, p.usedInputs, p.usedRelatedUris]),
-			[['completed', [], []], ['completed', [], [moduleUri]]], JSON.stringify(pairs));
+			[['completed', [], []], ['completed', [], [moduleUri]], ['completed', [], [moduleUri]]], JSON.stringify(pairs));
 	});
 
 	test('#111 A2: actual Host rejects work without I/O, invalid selections and unsupported source cannot execute', async () => {

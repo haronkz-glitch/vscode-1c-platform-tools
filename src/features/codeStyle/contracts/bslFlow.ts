@@ -3,6 +3,7 @@ import type { MetadataIncomplete, MetadataMemberResolution, MetadataMemberState,
 import type { IssueLocation, RangeDto, UncheckedReason } from './diagnostics';
 
 export type BslFlowSelection =
+    | BslPathAssignmentsSelection
     | BslLocalPatternsSelection
     | {readonly section:'mutations'; readonly filter?: {
         readonly methodNames?:readonly string[];
@@ -13,6 +14,48 @@ export type BslFlowSelection =
         readonly kinds?:readonly ('if'|'for'|'while'|'try')[];
         readonly topLevel?:true;
       }};
+/** Simple, syntactic paths only. No runtime type or member-existence claims. */
+export interface BslPathAssignmentsSelection {
+    readonly section: 'pathAssignments';
+    readonly filter?: { readonly methodNames?: readonly string[]; readonly memberNames?: readonly string[] };
+    readonly include?: { readonly context?: true; readonly prefixMembers?: readonly string[] };
+}
+export interface BslPathAssignment {
+    readonly methodKey: string;
+    readonly bodyId: number;
+    readonly ordinal: number;
+    readonly target: readonly string[];
+    readonly value?: readonly string[];
+    readonly location: IssueLocation;
+    readonly index: number;
+}
+export interface BslPathMethod {
+    readonly key: string;
+    readonly name: string;
+    readonly kind: 'procedure' | 'function';
+    readonly bodyId: number;
+    readonly parameters: readonly string[];
+    readonly shadows: readonly string[];
+    readonly iterators: readonly string[];
+    readonly noContext: boolean;
+    readonly side: BslCallFact['callerSide'];
+    readonly exported: boolean;
+    readonly certain: boolean;
+}
+export interface BslPathContext {
+    readonly complete: boolean;
+    readonly moduleNames: readonly string[];
+    readonly methods: readonly BslPathMethod[];
+    readonly bareAssignments: readonly BslPathAssignment[];
+    readonly calls: readonly {
+        readonly callerKey: string; readonly calleeKey?: string;
+        readonly range: RangeDto; readonly index: number; readonly end: number;
+        readonly arguments: readonly { readonly index: number; readonly path?: readonly string[];
+            readonly byValue: boolean; readonly afterCall?:true }[];
+    }[];
+    readonly uses: readonly { readonly methodKey: string; readonly path: readonly string[];
+        readonly range: RangeDto; readonly index: number }[];
+}
 export type BslFlowSkipped<S extends BslFlowSelection['section'] = BslFlowSelection['section']> = {
     readonly status:'skipped'; readonly section:S;
     readonly reason:'not-applicable'|'incomplete'|'ambiguous-structure'|'unsupported-preprocessor'|'worker-required'};
@@ -183,6 +226,8 @@ export type BslMemberAccessesResult =
 		readonly records: readonly BslMemberAccess[]; readonly incomplete: readonly UncheckedReason[] };
 
 type FlowResults = {
+	pathAssignments: { readonly status:'ready'; readonly section:'pathAssignments'; readonly records:readonly BslPathAssignment[];
+		readonly uri?:string; readonly sourceVersion?:string; readonly complete:boolean; readonly context?:BslPathContext };
 	mutations: FlowReady<'mutations', BslMutationFact>;
 	controlFlow: FlowReady<'controlFlow', BslControlFlowFact>;
 	branchTails: FlowReady<'branchTails', BslBranchTailFact>;

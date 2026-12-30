@@ -82,7 +82,8 @@ export async function metadataFixture(e: Environment, format: 'designer' | 'edt'
 			'<xr:Item xsi:type="xr:MDObjectRef">' + register + '</xr:Item>').join('')) :
 			records.map(register => field('RegisterRecords', register)).join('');
 		return object('Document', name, name === 'Sale' ? 8 : name === 'Other' ? 9 : 10, '', field('Posting', posting) + movements +
-			field('PostInPrivilegedMode', post) + field('UnpostInPrivilegedMode', unpost));
+			field('PostInPrivilegedMode', post) + field('UnpostInPrivilegedMode', unpost) +
+			field('DefaultChoiceForm','Document.'+name+'.Form.Choose')+field('DefaultListForm','')+field('AuxiliaryListForm','')+field('AuxiliaryChoiceForm',''));
 	};
 	const sale = await document('Sale', [info, stock]);
 	const other = await document('Other', [], false);
@@ -141,6 +142,11 @@ export async function checkMetadataObjects(e: Environment, format: 'designer' | 
 		assert.ok(saleProperties.status === 'ready');
 		const dto = saleProperties.properties?.document;
 		assert.deepEqual([dto?.posting, dto?.postInPrivilegedMode, dto?.unpostInPrivilegedMode], ['ALLOW', true, true]);
+		const assigned=await provider.readMetadataProperties(project,catalog,saleProperties.object,persistedVersion,token,
+			{select:['document.defaultChoiceForm','document.defaultListForm','document.auxiliaryListForm','document.auxiliaryChoiceForm']});
+		assert.ok(assigned.status==='ready' && assigned.complete);
+		assert.deepEqual(assigned.properties?.document,{defaultChoiceForm:'Document.Sale.Form.Choose',defaultListForm:'',auxiliaryListForm:'',auxiliaryChoiceForm:''});
+
 		for (const [register, mode] of [[info, 'RECORDER_SUBORDINATE'], ['InformationRegister.Free', 'INDEPENDENT']]) {
 			const result: MetadataPropertiesReadResult = await provider.readMetadataProperties(project, role, register, persistedVersion, token);
 			assert.ok(result.status === 'ready' && result.properties?.register?.writeMode === mode);

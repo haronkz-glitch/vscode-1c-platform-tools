@@ -8,6 +8,7 @@ import { memberAccessIndex } from '../analysis/bsl/memberAccesses';
 import type { BslFlowResult, BslFlowSelection, BslMemberAccessesResult } from '../contracts/bslFlow';
 import { normalizeBslFlowSelection, normalizeBslMemberAccessesSelection } from '../ruleApi/bslFlowSelection';
 import { computeMemberAccesses, emptyFlow, projectFlow, projectMemberAccesses } from '../ruleApi/targetBslFlow';
+import { createPathAssignments } from '../analysis/bsl/pathAssignments';
 import { flowIndex } from '../analysis/bsl/flowIndex';
 import { createLocalValueFacts } from '../analysis/bsl/localValueFacts';
 import { emptyBslCallsSelection, normalizeBslCallsSelection, normalizeBslCallSitesSelection } from '../ruleApi/bslCallsSelection';
@@ -113,6 +114,7 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 		analysis, assertTargetActive, analysis?.status === 'ready' ? getCallerIndex(analysis) : undefined);
 	let memberIndex: ReturnType<typeof memberAccessIndex> | undefined;
 	let flow: ReturnType<typeof flowIndex> | undefined;
+	let paths: ReturnType<typeof createPathAssignments> | undefined;
 	let scopes: ReturnType<GetVariableScopes> | undefined;
 	const getScopes: GetVariableScopes = model => {
 		if (scopes?.model !== model) { scopes = buildVariableScopes(model, assertTargetActive); }
@@ -379,15 +381,24 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					noExtraArgs(extra);
 					const s = normalizeBslFlowSelection(input), section = s.section;
 					if (requiresWorker()) { return freezeSnapshot({ status: 'skipped', section, reason: 'worker-required' }); }
-					if (target.sourceKind !== 'bsl') { return freezeSnapshot({ status: 'skipped', section, reason: 'not-applicable' }); }
+					if (target.sourceKind !== 'bsl' && !(section === 'pathAssignments' && target.sourceKind === 'form' && target.form)) { return freezeSnapshot({ status: 'skipped', section, reason: 'not-applicable' }); }
 					if (emptyFlow(s)) {
 						const base = { status: 'ready' as const, uri: targetUri, sourceVersion, records: [] };
-						return freezeSnapshot(section === 'localPatterns' ? { ...base, section, localNames: [] } : { ...base, section });
+						return freezeSnapshot(section === 'localPatterns' ? { ...base, section, localNames: [] } : section === 'pathAssignments' ? { status:'ready' as const, section, records:[], complete:true } : { ...base, section });
 					}
-					usedInputs.add('target');
-					const analysis = await getBslAnalysis();
+					const form = target.sourceKind === 'form' ? target.form : undefined;
+					if (!form) { usedInputs.add('target'); }
+					const analysis = form ? await moduleAnalysis(form.moduleUri) : await getBslAnalysis();
 					assertActive();
+					if (!analysis) { return freezeSnapshot({status:'skipped',section,reason:'incomplete'}); }
 					if (analysis.status === 'skipped') { return freezeSnapshot({ ...analysis, section }); }
+					if (s.section === 'pathAssignments') {
+						const {model}=analysis;
+						const index=paths ??= createPathAssignments(model,layoutAnalysis.indexFor(model),assertTargetActive);
+						const result=index.select(s,()=>index.context(getCallerIndex(analysis),getModuleCalls(analysis),getScopes(model),s.include?.prefixMembers));
+						assertActive();
+						return result;
+					}
 					if (s.section === 'mutations') {
 						const methods = s.filter?.methodNames && new Set(s.filter.methodNames.map(n => n.toLowerCase()));
 						const found = analysis.model.bodies.some(body => {

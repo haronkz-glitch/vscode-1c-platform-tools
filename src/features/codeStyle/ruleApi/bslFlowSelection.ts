@@ -10,9 +10,21 @@ function choices<T extends string>(input: unknown, valid: readonly T[]): T[] {
 function integer(v: unknown, min:number) { return typeof v === 'number' && Number.isSafeInteger(v) && v >= min ? v : bad(); }
 function flag(x:Record<string, unknown>, key:string) { if (Object.hasOwn(x,key) && x[key] !== true) { bad(); } return x[key] === true; }
 export function normalizeBslFlowSelection(input: unknown): BslFlowSelection {
-	const x = object(input, ['section', 'filter', 'rowSourceMethodNames']);
+	const x = object(input, ['section', 'filter', 'rowSourceMethodNames', 'include']);
 	const { section } = x;
 	if ('rowSourceMethodNames' in x && section !== 'mutations') { return bad(); }
+	if ('include' in x && section !== 'pathAssignments') { return bad(); }
+	if (section === 'pathAssignments') {
+		const f = 'filter' in x && object(x.filter, ['methodNames','memberNames'],true);
+		const i = 'include' in x && object(x.include, ['context','prefixMembers'],true);
+		if (i && !flag(i,'context')) { return bad(); }
+		return { section, ...(f && {filter:{
+			...('methodNames' in f && {methodNames:names(f.methodNames)}),
+			...('memberNames' in f && {memberNames:names(f.memberNames)}),
+		}}), ...(i && {include:{context:true as const,
+			...('prefixMembers' in i && {prefixMembers:names(i.prefixMembers)}),
+		}}) };
+	}
 	if (section === 'branchTails') {
 		if ('filter' in x) { return bad(); }
 		return { section };
