@@ -20,6 +20,7 @@ suite('Task 97: сохранённые Designer/EDT файлы и настоящ
 			}), true);
 			const parts = selectFormParts(model, normalizeFormSelection({select:[
 				{section:'items'}, {section:'attributes'}, {section:'commands'}, {section:'events'}, {section:'dataPaths'},
+				{section:'rootAttributes',fields:['main','types','dynamicListPresent']},
 			]}), () => {});
 			const sections = parts.parts;
 			const items = sections.find((p): p is StructuralReply => p.section==='items');
@@ -33,6 +34,11 @@ suite('Task 97: сохранённые Designer/EDT файлы и настоящ
 			const rows = attributes?.records.find(r=>r.name==='Rows');
 			assert.ok(rows);
 			assert.ok(attributes?.records.some(r=>r.parentKey===rows.key && r.name==='Number'));
+			const roots=sections.find(p=>p.section==='rootAttributes');
+			assert.ok(roots?.rootsComplete && roots.mainCertain);
+			assert.deepEqual(roots.records.map(r=>r.name),['Title','Rows','List']);
+			assert.ok(roots.records.every(r=>r.main===false));
+			assert.deepEqual(roots.records.filter(r=>r.dynamicListPresent).map(r=>r.name),['List']);
 			const list = attributes?.records.find(r=>r.name==='List');
 			assert.ok(list?.dynamicList, 'Не обещать dynamicList, если версия Java его не поставляет');
 			assert.ok(paths?.records.some(r=>r.rawPath==='Title' && r.rootFound));

@@ -269,6 +269,27 @@ suite('Code Style: интеграция в рабочей области VS Code
 				reason.propertyKeys?.some(property => property.endsWith(':DeletedTitle'))));
 			await save(module, handlers);
 			await read([pathId]);
+			const stateId='form-element-state-management';
+			const loader=new UserRuleLoader(new UserRuleStorage(vscode.Uri.file(path.join(root,'task148-rules'))),current);
+			try {
+				assert.equal((await loader.importScript(vscode.Uri.file(fixturePath('../../../user-rules',stateId+'.js')))).status,'added');
+				await current.updateRuleSelection(root,[{ruleIds:[bindingId,pathId],enabled:false},{ruleIds:[stateId],enabled:true}]);
+				const card=good.replace('<Attribute name="Title" id="1"><Type><v8:Type>xs:string</v8:Type></Type>',
+					'<Attribute name="Title" id="1"><Type><v8:Type>xs:string</v8:Type></Type><MainAttribute>true</MainAttribute>');
+				assert.notEqual(card,good);
+				await save(form,card);
+				await save(module,handlers.replace('Procedure WhenOpened()','Procedure WhenOpened()\nItems.TitleInput.Visible=True;'));
+				const ready=await current.readIssueSnapshot(key);
+				assert.equal(ready.status,'ready',JSON.stringify(ready));
+				const found=await current.getIssues({uri:module.toString()});
+				assert.deepEqual(found.issues.map(i=>[i.ruleId,i.sourceKind,i.location.range]),[[stateId,'form',
+					{start:{line:1,character:0},end:{line:1,character:24}}]]);
+				await save(module,handlers);
+				const snapshot=await current.readIssueSnapshot(key);
+				assert.equal(snapshot.status,'ready',JSON.stringify(snapshot));
+				const healed=await current.getIssues({uri:module.toString()});
+				assert.deepEqual(healed.issues.map(i=>i.ruleId),[]);
+			} finally { current.removeUserRule(stateId);loader.dispose(); }
 			await fs.unlink(form.fsPath);
 			await current['events']['deleted'](form);
 			await read([]);

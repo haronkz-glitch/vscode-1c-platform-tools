@@ -81,7 +81,7 @@ suite('Code Style: реестры', () => {
 		}
 		assert.strictEqual(exportedRule(rule('equal', { minPlatformToolsVersion: PLATFORM_TOOLS_VERSION })).rule.id, 'equal');
 	});
-	test('ID-039-07-0001: встроенные определения, включая проверки форм, доступны реестру и Worker', () => {
+	test('ID-039-07-0001: встроенные определения, включая проверки форм, доступны реестру и Worker', async () => {
 		const registry = new RuleRegistry(), worker = new WorkerRules();
 		registerRules(registry);
 		assert.equal(builtinRules.length, 6);
@@ -90,15 +90,17 @@ suite('Code Style: реестры', () => {
 		const scripts = readdirSync(directory).filter(file => file.endsWith('.js')).sort().map(file => {
 			const { rule } = exportedRule(createRequire(__filename)(fixturePath('../../../user-rules', file)));
 			assert.equal(rule.id + '.js', file);
-			assert.equal(rule.minPlatformToolsVersion, '0.9.40-rev19', file);
+			const newRule=rule.id==='form-element-state-management';
+			assert.equal(rule.minPlatformToolsVersion, newRule?'0.9.40-rev25':'0.9.40-rev19', file);
 			assert.ok(rule.changes.startsWith(rule.version + ' '), file);
 			const migrated = rule.requires.some(method => method.startsWith('bsl.') || method.startsWith('sdbl.'));
-			assert.equal(migrated, rule.version.endsWith('.1'), file);
+			if (!newRule) { assert.equal(migrated, rule.version.endsWith('.1'), file); }
 			(releases[rule.version] ??= []).push(rule.id);
 			return rule;
 		});
-		assert.equal(scripts.length, 30);
+		assert.equal(scripts.length, 31);
 		assert.deepStrictEqual(releases, {
+			'1.0.0':['form-element-state-management'],
 			'1.1.1': ['alignment', 'block-blank-lines', 'bsp-repeated-attribute-reads', 'bsp-single-read-in-loop',
 				'common-branch-tail', 'complex-block-comments', 'form-server-call-in-loop', 'object-mutation-after-write',
 				'prefer-platform-methods', 'procedure-name-action', 'query-intermediate-names', 'query-subquery-in-join-condition',

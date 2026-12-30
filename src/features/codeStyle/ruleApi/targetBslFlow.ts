@@ -15,6 +15,7 @@ import { createWeakCache } from '../cache/cache';
 import { freezeSnapshot } from '../core/freezeSnapshot';
 
 export function emptyFlow(s: BslFlowSelection) {
+	if (s.section === 'pathAssignments') { return s.filter?.methodNames?.length === 0 || s.filter?.memberNames?.length === 0; }
 	if (s.section === 'branchTails') { return false; }
 	if (s.section === 'mutations') { return s.filter?.methodNames?.length === 0; }
 	if (s.section === 'controlFlow') { return s.filter?.kinds?.length === 0; }
@@ -58,7 +59,7 @@ export function projectMemberAccesses(facts: MemberFacts, { filter }: BslMemberA
 	return freezeSnapshot({ status: 'ready', uri, sourceVersion, records, incomplete: facts.incomplete });
 }
 
-export async function projectFlow(s:BslFlowSelection, ix:FlowIndex, calls:()=>CallFacts, services:BslCallRouteServices,
+export async function projectFlow(s:Exclude<BslFlowSelection,{section:'pathAssignments'}>, ix:FlowIndex, calls:()=>CallFacts, services:BslCallRouteServices,
 	getLocalFacts?: () => LocalValueFacts, getQueryAnalysis?: () => Promise<QueryAnalysisResult>):Promise<BslFlowResult> {
 	const {uri, sourceVersion}=ix.model, base={status:'ready' as const,uri,sourceVersion};
 	if (s.section==='controlFlow') { return {...base,section:s.section,records:controlFlow(ix,s,services.scope.kind==='bsl' && services.scope.module.kind==='common',services.check)}; }

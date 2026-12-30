@@ -1,3 +1,12 @@
+import { createPathAssignments } from '../../features/codeStyle/analysis/bsl/pathAssignments';
+import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
+import { buildStatementLayout } from '../../features/codeStyle/analysis/bsl/statementLayout';
+import { buildVariableScopes } from '../../features/codeStyle/analysis/bsl/assignmentScopes';
+import { createCallScopeIndex, callFacts } from '../../features/codeStyle/analysis/bsl/callFacts';
+import { normalizeBslFlowSelection } from '../../features/codeStyle/ruleApi/bslFlowSelection';
+import { createFormModel } from '../../features/codeStyle/analysis/forms/formModel';
+import { selectFormParts } from '../../features/codeStyle/analysis/forms/formSelection';
+import { prepareRuleSelection } from '../../features/codeStyle/core/scanSelection';
 import { strict as assert } from 'node:assert';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as fs from 'node:fs/promises';
@@ -2623,4 +2632,128 @@ test('Task 104: public naming API empty requests, strict arguments and shared fi
 	});
 	completed(result,[['target'],['target']]);
 	assert.equal(reads,1);
+});
+
+
+test('#148: selected neutral path assignments and context reuse existing module syntax', () => {
+	const text=[
+		'&AtClientAtServerNoContext','Procedure Process(TheForm)',
+		'  Els = TheForm.Items;',
+		'  P = Els.TitleInput;',
+		'  If P.Visible = False Then',
+		'    P.Visible = Filled(TheForm.Object.Contract);',
+		'  EndIf;',
+		'  // P.Visible = False;',
+		'  S = "Items.Visible = True";',
+		'  Other(Els);',
+		'  Els = New Structure;',
+		'EndProcedure',
+		'&AtClientAtServerNoContext','Procedure Other(Val E)',
+		'  E.TitleInput.Enabled = True;',
+		'EndProcedure',
+	].join('\n');
+	const result=analyzeBsl({text,uri,version:'module-v'},never);
+	assert.equal(result.status,'ready');
+	const model=result.model, check=()=>{}, layout=buildStatementLayout(model,check);
+	const index=createPathAssignments(model,layout,check);
+	const select=normalizeBslFlowSelection({section:'pathAssignments',filter:{memberNames:['VISIBLE','enabled']}});
+	assert.equal(select.section,'pathAssignments');
+	const noContext=()=>assert.fail('context must not be built');
+	const records=index.select(select,noContext);
+	assert.equal(records.uri,uri);assert.equal(records.sourceVersion,'module-v');assert.ok(records.complete);
+	assert.deepEqual(records.records.map(r=>[r.target,r.location.range]),[
+		[['P','Visible'],{start:{line:5,character:4},end:{line:5,character:13}}],
+		[['E','TitleInput','Enabled'],{start:{line:14,character:2},end:{line:14,character:22}}],
+	]);
+	const requested=normalizeBslFlowSelection({section:'pathAssignments',filter:{memberNames:['visible','enabled']},
+		include:{context:true,prefixMembers:['Object']}});
+	assert.equal(requested.section,'pathAssignments');
+	const caller=createCallScopeIndex(model,check), facts=callFacts(result,check,caller);
+	const detail=index.select(requested,()=>index.context(caller,facts,buildVariableScopes(model,check),['Object']));
+	assert.ok(detail.context?.complete);
+	assert.deepEqual(detail.context.bareAssignments.map(r=>[r.target,r.value]),[
+		[['Els'],['TheForm','Items']],[['P'],['Els','TitleInput']],[['S'],undefined],[['Els'],undefined],
+	]);
+	assert.deepEqual(detail.context.uses.map(r=>r.path),[['TheForm','Object','Contract']]);
+	const other=detail.context.methods.find(m=>m.name==='Other');assert.ok(other);
+	assert.deepEqual(detail.context.calls.filter(c=>c.calleeKey===other.key).map(c=>c.arguments[0]),
+		[{index:0,path:['Els'],byValue:true}]);
+	assert.equal(index.select({section:'pathAssignments',filter:{memberNames:['Nothing']},include:{context:true}},noContext).records.length,0);
+	assert.throws(()=>normalizeBslFlowSelection({section:'pathAssignments',include:{prefixMembers:['Object']}}),/отбор/);
+});
+
+test('#148: form state rule in actual Compute, selected form model only after BSL candidate', {timeout:30_000}, async t=>{
+	const pool=open(t,1);await pool.start();
+	const file=path.resolve(__dirname,'../../../user-rules/form-element-state-management.js');
+	const {rule}=exportedRule(require(file));
+	assert.equal(rule.minPlatformToolsVersion,'0.9.40-rev25');
+	assert.deepEqual(rule.sourceKinds,['form']);
+	assert.deepEqual(prepareRuleSelection({mode:'full',projectRoot:task.project.root},[rule])(task.target),[]);
+	const formUri=pathToFileURL(path.resolve('Данные теста','Form.xml')).href;
+	const target={...task.target,uri:formUri,sourceKind:'form' as const,name:'Card',form:{descriptorUri:formUri,moduleUri:uri,own:true}};
+	const ref148={...ref,id:rule.id,path:file,fingerprint:fingerprint(file)};
+	const root={name:'Object',main:true,type:{types:['cfg:DocumentObject.Order']}};
+	const list={name:'List',type:{types:['cfg:DynamicList']}};
+	const fixture={attributes:[root,list],items:[{name:'TitleInput',type:'InputField'},{name:'Lines',type:'Table',
+		items:[{name:'ColumnX',type:'InputField'}]}],parameters:[],commands:[],events:[]};
+	const proc=(name:string,body:string,params='',directive='&AtClient')=>directive+'\nProcedure '+name+'('+params+')\n'+body+'\nEndProcedure\n';
+	const outside=proc('Click','Items.TitleInput.Visible=True;\nItems.Lines.Enabled=False;\nItems.ColumnX.Visible=False;');
+	const center=proc('УправлениеФормой','E=F.Items;\nO=F.Object;\nE.TitleInput.Visible=Filled(O.Contract);\nHelper(E);','F','&AtClientAtServerNoContext');
+	const helper=proc('Helper','E.Lines.Enabled=False;','Val E','&AtClientAtServerNoContext');
+	const cases=[
+		{label:'no candidate',text:proc('Click','#If Client Then\nIf Items.TitleInput.Visible=True Then\n EndIf;\n#EndIf;'),locations:[],reads:0},
+		{label:'field and table, not column',text:outside,locations:['Items.TitleInput.Visible','Items.Lines.Enabled'],reads:1},
+		{label:'valid center and helper',text:center+helper,locations:[],reads:1},
+		{label:'both centers, export and whole form',text:[
+			'&НаКлиентеНаСервереБезКонтекста','Процедура УправлениеФормой(Форма) Экспорт',
+			'Объект=Форма.Объект;','Элементы=Форма.Элементы;',
+			'Элементы.TitleInput.Видимость=Объект.Flag И Форма.Flag;',
+			'Helper(Форма);','КонецПроцедуры;',
+		].join('\n')+'\n'+proc('Helper','F.Items.Lines.Enabled=True;','Val F','&AtClientAtServerNoContext')+
+			proc('УправлениеФормойНаСервере','Items.TitleInput.ReadOnly=True;','','&AtServer'),locations:[],reads:1},
+		{label:'helper event bypass',text:center+helper,events:[{name:'OnOpen',handler:'Helper'}],locations:['E.Lines.Enabled'],reads:1},
+		{label:'unknown local graph',text:proc('УправлениеФормой','#If Client Then\nHelper();\n#EndIf;','F','&AtClient')+
+			proc('Helper','Items.Lines.Visible=True;'),locations:[],reads:1,unchecked:true},
+		{label:'bypass',text:center+helper+proc('Click','Helper(Items);'),locations:['Helper'],reads:1},
+		{label:'missing aliases and nested access',text:proc('УправлениеФормой','F.Items.TitleInput.Visible=Filled(F.Object.Contract);','F','&AtClientAtServerNoContext'),
+			locations:['F.Items.TitleInput.Visible','F.Object.Contract'],reads:1},
+		{label:'server context',text:proc('УправлениеФормойНаСервере','Items.TitleInput.Visible=True;','','&AtServer'),locations:[],reads:1},
+		{label:'shadowed name',text:proc('Click','Items=New Structure;\nItems.TitleInput.Visible=True;'),locations:[],reads:1},
+		{label:'element alias',text:proc('Click','E=Items.TitleInput;\nE.ReadOnly=True;'),locations:['E.ReadOnly'],reads:1},
+		{label:'reassigned alias',text:proc('Click','E=Items.TitleInput;\nE=New Structure;\nE.ReadOnly=True;'),locations:[],reads:1},
+		{label:'escaped alias',text:proc('Click','E=Items.TitleInput;\nUnknownCall(E);\nE.ReadOnly=True;'),locations:[],reads:1},
+		{label:'unknown item type',text:proc('Click','Items.TitleInput.Visible=True;'),items:[{name:'TitleInput'}],locations:[],reads:1,unchecked:true},
+		{label:'ordinary rootless form',text:outside,attributes:[{name:'Title',type:{types:['xs:string']}}],locations:['Items.TitleInput.Visible','Items.Lines.Enabled'],reads:1},
+		{label:'list form',text:outside,attributes:[{...list,main:true}],locations:[],reads:1,skipped:true},
+		{label:'unconfirmed main',text:outside,attributes:[list],locations:[],reads:1,unchecked:true},
+		{label:'choice role without list type',text:outside,owner:true,choice:true,locations:[],reads:1,skipped:true},
+		{label:'non-default ordinary card',text:outside,owner:true,locations:['Items.TitleInput.Visible','Items.Lines.Enabled'],reads:1},
+	];
+	const owner={sourceKey:target.sourceKey,targetKey:'owner',kind:'Document',name:'Order',fullName:'Document.Order',
+		displayName:'Order',uri:pathToFileURL(path.resolve('Order.xml')).href};
+	for (const c of cases) {
+		let formReads=0,relatedReads=0,ownerReads=0;
+		const result=await pool.execute({...task,target:c.owner?{...target,form:{...target.form,ownerFullName:owner.fullName}}:target,targetUri:formUri,rules:[ref148]},
+			never,()=>never,async (_id,request)=>{
+				switch(request.kind) {
+					case 'resolveLocations':return request.uris.map(u=>[u,u] as [string,string]);
+					case 'readRelated':relatedReads++;assert.equal(request.uri,uri);return {uri,version:'module-v',text:c.text};
+					case 'readFormParts':formReads++;return selectFormParts(createFormModel({...fixture,attributes:c.attributes??fixture.attributes,items:c.items??fixture.items,events:c.events??fixture.events},true),request.selection,()=>{});
+					case 'readMetadataOwner':ownerReads++;assert.ok(c.owner);return {status:'ready',object:owner,complete:true};
+					case 'readMetadataProperties':assert.ok(c.owner);return {status:'ready',object:owner,complete:true,properties:{
+						kind:'Document',internalName:'Order',document:{defaultListForm:'',defaultChoiceForm:c.choice?'Document.Order.Form.Card':'',auxiliaryListForm:'',auxiliaryChoiceForm:''}}};
+					default:throw Error('unexpected '+request.kind);
+				}
+			});
+		const [pair]=result.pairs;assert.equal(pair.ruleId,rule.id,c.label);
+		assert.equal(pair.status,c.skipped?'skipped':'completed',c.label+': '+JSON.stringify(pair.error));
+		assert.equal(formReads,c.reads,c.label);assert.equal(relatedReads,1,c.label);assert.equal(ownerReads,c.owner?1:0,c.label);
+		assert.deepEqual(pair.usedRelatedUris,[uri],c.label);
+		const lines=c.text.split('\n');
+		assert.deepEqual(pair.issues.map(i=>{
+			assert.equal(i.location.uri,uri,c.label);
+			const r=i.location.range;return lines[r.start.line].slice(r.start.character,r.end.character);
+		}),c.locations,c.label);
+		if (c.unchecked) { assert.ok(pair.unchecked?.length,c.label); } else { assert.equal(pair.unchecked?.length??0,0,c.label); }
+	}
 });

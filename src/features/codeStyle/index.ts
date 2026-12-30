@@ -36,6 +36,7 @@ export type {
 	BslLocalConstructor, BslLocalExpr, BslLocalLiteral, BslLocalOperation, BslLocalPath, BslLocalPatternFact,
 	BslLocalPatternsSelection, BslLocalProof, BslMemberAccess, BslMemberAccessesResult, BslMemberAccessesSelection,
 	BslReceiverAlternative, BslMutationFact, BslSimpleAssign, BslSimpleCall, BslSimpleIf,
+	BslPathAssignment, BslPathAssignmentsSelection, BslPathContext, BslPathMethod,
 	FlowCall, FlowProviderExport, LocalObjectKind, LocalOperationKind, LocalPatternBase, LocalPatternKind, LocalScalarKind,
 } from './contracts/bslFlow';
 export type {

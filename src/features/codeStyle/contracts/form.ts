@@ -14,6 +14,7 @@ export const formFields = {
 		'propertyFacts',
 	],
 	attributes: ['title', 'types', 'main', 'savedData', 'dynamicList', 'propertyFacts'],
+	rootAttributes: ['types','main','dynamicListPresent'],
 	commands: ['title', 'toolTip', 'action'],
 	parameters: ['types', 'keyParameter'],
 	events: ['handler', 'callType'],
@@ -27,6 +28,7 @@ export const formFields = {
 export const formFilters = {
 	items: ['keys', 'names', 'types', 'parentKeys', 'propertyNames'],
 	attributes: ['keys', 'names', 'parentKeys', 'types', 'propertyNames'],
+	rootAttributes: [],
 	commands: ['keys', 'names'],
 	parameters: ['keys', 'names'],
 	events: ['keys', 'names', 'ownerKeys'],
@@ -134,6 +136,7 @@ export interface FormRecord {
 	readonly structuredProperties?: Readonly<Record<string, unknown>>;
 	readonly types?: MetadataTypeDescription;
 	readonly main?: boolean;
+	readonly dynamicListPresent?:true;
 	readonly savedData?: boolean;
 	readonly dynamicList?: Readonly<Record<string, unknown>>;
 	readonly action?: string;
@@ -186,7 +189,7 @@ export type FormPart<S extends FormSection = FormSection> = {
 		: S extends 'dataPaths'
 			? FormDataPathFact
 			: S extends 'contextAssignments' ? FormContextAssignmentFact : S extends 'callArguments' ? FormCallArgumentFact : S extends 'dynamicListFields' ? FormDynamicListFact : FormRecord)[];
-};
+} & (S extends 'rootAttributes' ? { readonly rootsComplete:boolean; readonly mainCertain:boolean } : {});
 export type FormPublicPart = { [S in FormSection]: FormPart<S> }[FormSection];
 export interface FormAnalysisResult extends FormIdentity {
 	readonly parts: readonly FormPublicPart[];
@@ -228,13 +231,14 @@ export interface FormContextProjection {
 }
 
 export interface StructuralReply {
-	readonly section: Exclude<FormSection, 'bindings' | 'dataPaths' | 'contextAssignments' | 'callArguments' | 'dynamicListFields'>;
+	readonly section: Exclude<FormSection, 'bindings' | 'dataPaths' | 'contextAssignments' | 'callArguments' | 'dynamicListFields' | 'rootAttributes'>;
 	readonly records: readonly FormRecord[];
 	readonly coverage: FormCoverage;
 }
 export interface FormPartsReply {
 	readonly parts: readonly (
 		| StructuralReply
+		| {readonly section:'rootAttributes';readonly records:readonly FormRecord[];readonly coverage:FormCoverage;readonly rootsComplete:boolean;readonly mainCertain:boolean}
 		| {readonly section:'callArguments';readonly projection?:Pick<FormContextProjection,'attributes'|'own'|'rootsComplete'|'compatibilityMode'>;readonly coverage:FormCoverage}
 		| {readonly section:'dynamicListFields';readonly records:readonly FormDynamicListFact[];readonly coverage:FormCoverage}
 		| { readonly section: 'contextAssignments'; readonly projection?: FormContextProjection; readonly coverage: FormCoverage }

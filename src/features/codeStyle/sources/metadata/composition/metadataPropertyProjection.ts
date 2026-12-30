@@ -1,5 +1,5 @@
 import { typeRecord } from '../../../analysis/metadata/resolveTypes';
-import { propertyChecks } from '../../../core/metadata/metadataPropertySelection';
+import { formRolePath, validFormRoleValue, propertyChecks } from '../../../core/metadata/metadataPropertySelection';
 import type { MetadataObjectIdentity, MetadataProperties } from '../../../contracts/targets';
 import type { MetadataPropertiesSelection } from '../../../contracts/metadata';
 import type { MetadataGroup } from './metadataComposition';
@@ -37,6 +37,8 @@ export function projectProperties(group: MetadataGroup, selection: MetadataPrope
 			const special = kind[0].toLowerCase() + kind.slice(1);
 			known &&= !!source && !properties[special] && !properties.register &&
 				!!scalarType(source.properties, field) && typeRecord(source.properties.scalars)[field] === value;
+		} else if (formRolePath(path)) {
+			known &&= validFormRoleValue(kind,group.object.fullName,path,value) && (block!=='enumeration' || group.layers.length===1);
 		} else {
 			known &&= (block === 'register' ? kind === 'InformationRegister' : block.toLowerCase() === kind.toLowerCase()) &&
 				propertyChecks[path as keyof typeof propertyChecks](value);
