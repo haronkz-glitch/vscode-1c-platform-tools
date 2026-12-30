@@ -1177,6 +1177,7 @@ suite('Code Style: интеграция в рабочей области VS Code
 					assert.ok(counts[pageCost.controlPair] >= control.pairStates.length);
 					const first = await phase.run(true, () => page());
 					assert.equal(first.success, true, JSON.stringify(first.error));
+					assert.equal(counts[pageCost.pairRows], 1);
 					nextCursor = (first.data as { nextCursor: string }).nextCursor;
 					assert.ok(nextCursor);
 					const second = await phase.run(true, () => page(nextCursor));
