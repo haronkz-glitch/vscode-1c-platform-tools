@@ -624,9 +624,13 @@ suite('Code Style: отображение результатов', () => {
 
 			const formerOwner = changedProjects(path.join(env.root, 'Seven'));
 			const nestedOwner = changedProjects(env.dir);
+			assert.equal(formerOwner.length, 4);
+			assert.equal(nestedOwner.length, 4);
 			assert.ok(nestedOwner.every(request => request.filter.projectKey === projectKeyOf(env.dir)));
+			for (const tab of tabs) { tab.messages.length = 0; }
 			for (const request of formerOwner) { await finish(request); }
 			assert.deepEqual(palette.diagnostics?.fields, {});
+			assert.deepEqual(tabs.map(tab => tab.messages), [[], []]);
 			for (const request of nestedOwner) { await finish(request); }
 			assert.equal(tree.decorate(b), b);
 			assert.deepEqual(tabs.map(tab => tab.messages.at(-1)), [{}, {}]);

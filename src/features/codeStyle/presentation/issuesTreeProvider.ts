@@ -136,6 +136,7 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		this.dirty.clear();
 		this.notifications.clear();
 		this.rules.clear();
+		if (this.request) { this.request.keys = undefined; }
 		this.request = undefined;
 		this.needsSummary = true;
 		if (this.send) { clearImmediate(this.send); this.send = undefined; }
@@ -183,7 +184,6 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		return node.kind === 'rule' || !!(this.loadedFiles.get(rule) ?? this.files.peek(rule))?.owns(node);
 	}
 
-
 	private makeRule(parent: GroupNode, ruleId: string, count: number): RuleNode {
 		return { kind: 'rule', id: JSON.stringify(['rule', this.mode, parent.key, ruleId]), grouping: this.mode,
 			groupKey: parent.key, ruleId, rule: this.descriptors.get(ruleId), parent, count };
@@ -204,8 +204,11 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		if (!this.dirty.size && (!this.needsSummary || this.request)) { return; }
 		if (!this.service || this.service.storeAvailable === false) { return; }
 		const window = this.timer;
-		let keys = this.request?.keys;
-		if (keys) {
+		let keys: Map<string, IssueTreeFileKey> | undefined;
+		if (this.request?.keys) {
+			// A superseded promise must not retain the batch after its successor completes.
+			keys = this.request.keys;
+			this.request.keys = undefined;
 			for (const [id, key] of this.dirty) { keys.set(id, key); }
 			this.dirty.clear();
 		} else if (this.dirty.size) {
@@ -220,15 +223,15 @@ export class IssuesTreeProvider implements vscode.TreeDataProvider<IssuesTreeNod
 		void value.then(summary => {
 			if (this.request !== request) { return; }
 			this.request = undefined;
-			this.applySummary(summary, keys, window);
+			this.applySummary(summary, request.keys, window);
 			this.deliverWhenReady(window);
 		}, () => {
 			if (this.request !== request) { return; }
 			this.request = undefined;
 			this.needsSummary = true;
-			if (!keys) { return; }
-			for (const [id, key] of this.dirty) { keys.set(id, key); }
-			this.dirty = keys;
+			if (!request.keys) { return; }
+			for (const [id, key] of this.dirty) { request.keys.set(id, key); }
+			this.dirty = request.keys;
 		});
 	}
 
