@@ -360,10 +360,13 @@ export class Results {
 	getPairStates(filter: IssueFilter = {}): readonly PairState[] {
 		return this.pairStatesForFilter(filter, filterUriKey(filter));
 	}
-	pairRows(filter: IssueFilter = {}, uri=filterUriKey(filter)): readonly PairReader[] {
-		return [...this.pairsForUriKey(uri,false,filter)].filter((pair) =>
-			matchesTicket(pair.basis.ticket, filter) && matchesStatus(filter.status, inactive(pair))
-		).sort((a,b)=>compareText(a.basis.ticket.projectKey,b.basis.ticket.projectKey)||
+	pairRows(filter: IssueFilter = {}, uri=filterUriKey(filter), uncheckedOnly = false): readonly PairReader[] {
+		const selected: StoredPair[] = [];
+		for (const pair of this.pairsForUriKey(uri, false, filter)) {
+			if (uncheckedOnly && (!pair.unchecked?.length || !visible(pair))) { continue; }
+			if (matchesTicket(pair.basis.ticket, filter) && matchesStatus(filter.status, inactive(pair))) { selected.push(pair); }
+		}
+		return selected.sort((a,b)=>compareText(a.basis.ticket.projectKey,b.basis.ticket.projectKey)||
 			compareText(a.basis.ticket.target.targetKey,b.basis.ticket.target.targetKey)||compareText(a.basis.ticket.ruleId,b.basis.ticket.ruleId))
 			.map(pair=>new PairReader(pair));
 	}

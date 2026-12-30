@@ -503,12 +503,12 @@ suite('Code Style: интеграция в рабочей области VS Code
 			assert.ok(Atomics.load(counts, pageCost.controlIssue) >= fullBefore + 2, 'Счётчик видит выдачу полных замечаний');
 			assert.ok(Atomics.load(counts, pageCost.controlPair) > pairBefore, 'Счётчик видит выдачу полных пар');
 			assert.deepEqual(pageCosts(counts), { page: 1, coverage: 1, revision: 1, other: 0, fullIssue: 0, fullPair: 0,
-				issueOrder: 1, pairOrder: 1, messages: 1 });
+				issueOrder: 1, pairOrder: 1, messages: 1, pairRows: 0 });
 			const continuation = await page(nextCursor);
 			assert.equal(continuation.success, true);
 			assert.equal((continuation.data as { items: unknown[] }).items.length, 1);
 			assert.deepEqual(pageCosts(counts), { page: 2, coverage: 2, revision: 2, other: 0, fullIssue: 0, fullPair: 0,
-				issueOrder: 1, pairOrder: 1, messages: 2 }, 'Продолжение не разворачивает и не перебирает весь набор');
+				issueOrder: 1, pairOrder: 1, messages: 2, pairRows: 0 }, 'Продолжение не разворачивает и не перебирает весь набор');
 			await waitForDiagnostics(2);
 			const panel = tree = new IssuesTreeProvider(current, context.extensionUri, 'severity');
 			await waitForTree(panel, () => panel.total, total => total > 0 && total === initial.issues);
@@ -1173,7 +1173,8 @@ suite('Code Style: интеграция в рабочей области VS Code
 					const control = await service.getIssues({ projectKey: key }, { includeScans: false });
 					assert.equal(control.issues.length, 2);
 					assert.ok(counts[pageCost.controlIssue] >= 2);
-					assert.ok(control.pairStates.length > 0 && counts[pageCost.controlPair] >= control.pairStates.length);
+					assert.ok(control.pairStates.filter(pair => pair.status === 'completed' && !pair.stale).length > 1);
+					assert.ok(counts[pageCost.controlPair] >= control.pairStates.length);
 					const first = await phase.run(true, () => page());
 					assert.equal(first.success, true, JSON.stringify(first.error));
 					nextCursor = (first.data as { nextCursor: string }).nextCursor;
@@ -1183,7 +1184,30 @@ suite('Code Style: интеграция в рабочей области VS Code
 					assert.equal((second.data as { items: unknown[] }).items.length, 1);
 					// Local readiness does a final isCurrent check after each projection.
 					assert.deepEqual(pageCosts(counts), { page: 2, coverage: 4, revision: 4, other: 0, fullIssue: 0, fullPair: 0,
-						issueOrder: 1, pairOrder: 1, messages: 2 });
+						issueOrder: 1, pairOrder: 1, messages: 2, pairRows: 1 });
+
+					const missing = await phase.run(true, () => service!.dispatch('getIssueDetails', {
+						action: 'getIssueDetails', issueIds: ['erased-b', 'erased-a'],
+					}, root));
+					assert.equal(missing.success, true, JSON.stringify(missing.error));
+					assert.equal(missing.incomplete, false);
+					assert.deepEqual(missing.data, { status: 'ready', projectKey: key, checkMode: 'all',
+						total: 0, items: [], rules: {}, hasMore: false, notFoundIds: ['erased-a', 'erased-b'] });
+					assert.equal(counts[pageCost.pairOrder], 1);
+					assert.equal(counts[pageCost.pairRows], 1);
+
+					const reasons = await phase.run(true, () => service!.dispatch('listIssues', {
+						action: 'listIssues', filters: { ruleIds: [ids[1]] },
+					}, root));
+					assert.equal(reasons.success, true, JSON.stringify(reasons.error));
+					assert.equal(reasons.incomplete, true);
+					assert.deepEqual(reasons.data, { status: 'ready', projectKey: key, checkMode: 'all',
+						total: 0, items: [], rules: {}, hasMore: false, uncheckedTotal: 1, unchecked: [{
+							ruleId: ids[1], targetKey, sourceKey: unchecked[0].sourceKey, code: 'common-module-flags',
+							reason: 'Не подтверждены контексты выполнения общего модуля.',
+						}] });
+					assert.equal(counts[pageCost.pairOrder], 2);
+					assert.equal(counts[pageCost.pairRows], 2);
 				} finally { restoreCounts(); }
 				tree = new IssuesTreeProvider(service, context.extensionUri, 'severity');
 				const panel = () => tree!.getChildren().flatMap(group => tree!.getChildren(group))

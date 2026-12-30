@@ -86,17 +86,19 @@ export function prepareOrder(scope: PageScope, request: IssueRequest, descriptor
 		a.line - b.line || a.column - b.column || compareText(a.ruleId, b.ruleId) || compareText(a.id, b.id));
 	const unchecked: ReasonRun[] = [];
 	let uncheckedTotal = 0;
-	for (const row of pairs) {
-		const count = row.uncheckedCount();
-		if (!count) { continue; }
-		const rule = row.field('ruleId');
-		if (requestedPairs && !requestedPairs.has(JSON.stringify([rule, row.field('targetKey')]))) { continue; }
-		if (conditions.some(([k, ids]) => {
-			const value = k === 'ruleId' || k === 'sourceKey' ? row.field(k) : settings.rules[rule]?.[k];
-			return value === undefined || !ids.has(value);
-		})) { continue; }
-		unchecked.push({ row, start: uncheckedTotal });
-		uncheckedTotal += count;
+	if (!requestedPairs || requestedPairs.size > 0) {
+		for (const row of pairs) {
+			const count = row.uncheckedCount();
+			if (!count) { continue; }
+			const rule = row.field('ruleId');
+			if (requestedPairs && !requestedPairs.has(JSON.stringify([rule, row.field('targetKey')]))) { continue; }
+			if (conditions.some(([k, ids]) => {
+				const value = k === 'ruleId' || k === 'sourceKey' ? row.field(k) : settings.rules[rule]?.[k];
+				return value === undefined || !ids.has(value);
+			})) { continue; }
+			unchecked.push({ row, start: uncheckedTotal });
+			uncheckedTotal += count;
+		}
 	}
 	const absent = [...missing];
 	return { value: { rows: positions.map(p => p.row), files, targetRuleIds, missing: absent, unchecked, uncheckedTotal },

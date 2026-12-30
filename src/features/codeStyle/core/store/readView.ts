@@ -221,7 +221,7 @@ export interface ReadView {
 		includeScans?: boolean
 	): IssueQueryResult | Pick<IssueQueryResult, 'issues' | 'pairStates'>;
 	issueRows(filter?: IssueFilter): readonly FieldRow<Issue>[];
-	pairRows(filter?: IssueFilter): readonly PairRow[];
+	pairRows(filter?: IssueFilter, uncheckedOnly?: boolean): readonly PairRow[];
 	scanRows(filter?: IssueFilter): readonly FieldRow<ScanResult>[];
 	getTarget(pair: Pick<PairState, 'projectKey' | 'ruleId' | 'targetKey'>): TargetDescriptor | undefined;
 	memo<T>(key: string, build: () => { value: T; weight: number }): T;

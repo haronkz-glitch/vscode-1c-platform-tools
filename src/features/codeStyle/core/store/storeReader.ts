@@ -125,7 +125,7 @@ export class StoreReader {
 		const view: ReadView = {
 			stamp: { ...stamp },
 			issueRows: (f) => this.data.issueRows(filter(f)).map((r) => new RowHandle(r, usable)),
-			pairRows: (f) => this.data.pairRows(filter(f)).map((r) => new PairHandle(r, usable)),
+			pairRows: (f, uncheckedOnly) => this.data.pairRows(filter(f), undefined, uncheckedOnly).map((r) => new PairHandle(r, usable)),
 			scanRows: (f) => this.data.scansForFilter(filter(f)).map((r) => new RowHandle(new ScanFields(r), usable)),
 			getTarget: (p) => {
 				filter(p);

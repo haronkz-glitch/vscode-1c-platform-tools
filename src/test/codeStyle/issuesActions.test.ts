@@ -330,6 +330,7 @@ suite('Code Style MCP: операции чтения', () => {
 		f.replace([{ ...detailed, severity: 'information' }]);
 		assert.equal((await f.send(list)).error?.code, 'resultsUnavailable');
 		assert.equal((await f.send(list, { filters: { ruleIds: ['constructor'] } })).error?.code, 'resultsUnavailable');
+		assert.equal((await f.send(details, { issueIds: ['erased'] })).error?.code, 'resultsUnavailable');
 	});
 
 	test('ID-023-04-0004: общая пагинация, уникальные отсутствующие ID и точный размер compact data', async () => {

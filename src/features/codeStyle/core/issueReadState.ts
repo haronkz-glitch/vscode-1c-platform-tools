@@ -166,7 +166,7 @@ export function* visibleIssueRows(view: ReadView, scope: IssueReadScope, targets
 
 export function* visibleUncheckedPairs(view: ReadView, scope: IssueReadScope) {
 	if (scope.empty) { return; }
-	for (const row of view.pairRows({ projectKey: scope.project.key, status: 'current' })) {
+	for (const row of view.pairRows({ projectKey: scope.project.key, status: 'current' }, true)) {
 		if (!row.uncheckedCount() || !scope.settings.rules[row.field('ruleId')]?.enabled ||
 			!scope.enabledSources.has(row.field('sourceKey'))) { continue; }
 		if (scope.allowsTarget) {

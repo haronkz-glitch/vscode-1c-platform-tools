@@ -469,6 +469,28 @@ suite('Code Style: хранилище', () => {
 		assert.strictEqual(store.knownSourceVersion(uri), dependencies[0].version);
 		assert.deepStrictEqual(store.invalidateUri(uri).map(row => row.ruleId), ['test-a']);
 	});
+	test('146: узкое чтение сортирует только пары с видимыми причинами', async () => {
+		const { project, store, target } = e;
+		const ids = ['visible-b', 'stale', 'hidden', 'error', 'complete', 'visible-a'];
+		const setting = { enabled: true, semanticRevision: 'same-options', reusable: true };
+		store.setRuleRevisions(project.key, Object.fromEntries(ids.map(id => [id, 'r1'])), false,
+			Object.fromEntries(ids.map(id => [id, setting])));
+		const unchecked = [{ code: 'partial-source', reason: 'Источник не подтвердил остаток.' }];
+		for (const id of ids) {
+			assert.ok(await store.commit(await e.ticket(1, id), [], undefined, undefined, id === 'complete' ? undefined : unchecked));
+		}
+		assert.ok(store.fail(await e.ticket(2, 'error'), 'error'));
+		store.setRuleRevisions(project.key, { stale: 'r2', hidden: 'off' }, false, {
+			stale: { ...setting, semanticRevision: 'changed-options' },
+			hidden: { ...setting, enabled: false },
+		});
+		const filter = { projectKey: project.key, uri: target.uri, status: 'all' } as const;
+		store.executeRead({ filter }, view => {
+			assert.deepEqual(view.pairRows(filter, true).map(row => row.pick(['ruleId', 'unchecked'])),
+				['visible-a', 'visible-b'].map(ruleId => ({ ruleId, unchecked })));
+			assert.deepEqual(view.pairRows(filter).map(row => row.field('ruleId')), [...ids].sort());
+		});
+	});
 	test('Адресная перепроверка восстанавливает текущую сводку всех непроверенных пар', async () => {
 		const { project, store, target } = e;
 		const unchecked = [{ code: 'partial-source', reason: 'Источник не подтвердил остаток.' }];

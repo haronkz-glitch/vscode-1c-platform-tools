@@ -6,7 +6,7 @@ import type { Issue } from '../../features/codeStyle/contracts/diagnostics';
 
 export const pageCost = {
 	page: 0, coverage: 1, revision: 2, other: 3, fullIssue: 4, fullPair: 5,
-	issueOrder: 6, pairOrder: 7, messages: 8, controlIssue: 9, controlPair: 10,
+	issueOrder: 6, pairOrder: 7, messages: 8, controlIssue: 9, controlPair: 10, pairRows: 11,
 } as const;
 
 export function pageCounters() {
@@ -47,8 +47,12 @@ export function observePageCosts(counters: Int32Array, isPage: () => boolean) {
 		return issues.apply(this, args);
 	};
 	Results.prototype.pairRows = function (...args) {
-		if (isPage()) { tick('pairOrder'); }
-		return pairs.apply(this, args);
+		const rows = pairs.apply(this, args);
+		if (isPage()) {
+			tick('pairOrder');
+			Atomics.add(counters, pageCost.pairRows, rows.length);
+		}
+		return rows;
 	};
 	return () => {
 		IssueRow.prototype.full = fullIssue;
