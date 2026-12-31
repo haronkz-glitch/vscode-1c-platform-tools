@@ -1,0 +1,4 @@
+{
+	"rightsByKind": { "Configuration": ["Administration"], "Catalog": ["Read", "Delete"] },
+	"objectKinds": { "Catalog": "Справочник" }
+}

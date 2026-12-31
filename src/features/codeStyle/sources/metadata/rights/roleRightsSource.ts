@@ -109,17 +109,24 @@ export class RoleRightsSource {
 		current();
 		configuration.current();
 		const owners = composition.owners ?? new Set(objects.map(object => object.fullName.toLowerCase()));
+		let { rightsByKind } = catalog;
 		const records = data.records.filter(({ fullName }) => {
 			check();
 			const key = fullName.toLowerCase();
-			return owners.has(key) || owners.has(key.split('.').slice(0, 2).join('.'));
+			if (!owners.has(key) && !owners.has(key.split('.').slice(0, 2).join('.'))) { return false; }
+			if (key.startsWith('language.') && rightsByKind.Language?.length === 0) {
+				// Явная запись ставит под сомнение применимость только для этой роли.
+				rightsByKind = Object.assign(Object.create(null), rightsByKind);
+				delete rightsByKind.Language;
+			}
+			return true;
 		});
 		const reason = !inventoryComplete ? 'Не подтверждён состав объектов метаданных.' :
 			!catalog.valid ? 'Не подтверждён каталог применимости прав.' :
 			source.kind === 'extension' && !nativeDefaultRole ? 'Не подтверждено наследование прав в расширении.' : undefined;
 		const missingDefinitions = composition.missingDefinitions && !reason && !unresolved && catalog.rightsByKind.DefinedType?.length !== 0;
 		return {
-			status: 'ready', roleName: name, rightsUri, ...data, records, objects, rightsByKind: catalog.rightsByKind,
+			status: 'ready', roleName: name, rightsUri, ...data, records, objects, rightsByKind,
 			complete: !reason && !unresolved && !missingDefinitions, incomplete: reason ? { key: 'role-rights-source-unverified', reason } :
 				unresolved ? { key: 'role-rights-adoption', reason: 'Не подтверждено заимствование отдельных объектов роли.' } :
 				missingDefinitions ? { key: 'role-rights-definitions', reason: 'Не подтверждён состав определяемых типов.' } : undefined,

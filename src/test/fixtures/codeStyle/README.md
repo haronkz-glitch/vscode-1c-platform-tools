@@ -10,6 +10,8 @@ MetadataSourceProvider загружается из неизменённого и
 
 `dto.json` — минимальный синтетический ответ read-only API с `commonModule` и `scalars`; предназначен для проверки сохранения структуры. Для регенерации сохранить компактный ответ `cf-md-object-get` для общего модуля и удалить изменчивые поля, сохранив эти два раздела.
 
+`role-rights-catalog.json` — срез `cf-enum-labels` из JAR MD-Sparrow `0.8.0-rev.1`. В каталоге `io/github/yellowhammer/designerxml/cf/` взяты массивы `rights` из `role-rights.json` для Configuration и Catalog и словарь `objectKinds` из `ui-labels.json`. Оставлены Administration, Read, Delete и подпись справочника. В обоих исходных словарях Language отсутствует. Варианты с правами языка и повреждённым массивом тест формирует отдельно.
+
 ## Типы хранимых реквизитов
 
 В `stored-field-types` два компактных синтетических описания одной задачи на XML Конфигуратора и MDO EDT. Файлы `task.designer.dto.json` и `task.edt.dto.json` получены в Windows командой `cf-md-object-get` из md-sparrow v0.6.11 на Java 25. Для XML указан `--schema-version V2_21`. Из ответа оставлены `kind`, `internalName` и используемые правилами коллекции. В узлах сохранены имена, описания типов и вложенные реквизиты. Тесты читают готовые ответы и не запускают JVM.

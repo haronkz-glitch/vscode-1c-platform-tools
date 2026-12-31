@@ -80,7 +80,8 @@ async function rightsSource(e: Environment, roles: Record<string, ReturnType<typ
 			'../metadataInventory': { metadataSource: () => source }, '../../project/sourceOwnership': {},
 			'./roleRightsDto': roleRightsDto, '../../../core/sourceError': sourceError,
 		});
-	const state = { revision: 0, objectsComplete: true, names: ['Document.Sale', 'Catalog.Goods'] };
+	const state = { revision: 0, objectsComplete: true, names: ['Document.Sale', 'Catalog.Goods'],
+		catalog: { rightsByKind: data.rightsByKind } as unknown };
 	const item = (fullName: string, sourceKey = source.key) => {
 		const [kind, name] = fullName.split('.');
 		return { object: { kind, name, fullName, sourceKey, uri: fileUri(path.join(e.dir, fullName)) } };
@@ -100,7 +101,7 @@ async function rightsSource(e: Environment, roles: Record<string, ReturnType<typ
 		},
 	};
 	const Reads = await metadataReadsFixture(async params => {
-		const dto = params.op === 'cf-enum-labels' ? { rightsByKind: data.rightsByKind } : {
+		const dto = params.op === 'cf-enum-labels' ? state.catalog : {
 			...data, objects: roles[path.basename((params as { objectXml: string }).objectXml, '.xml')].map(({ fullName, ...record }) =>
 				({ name: fullName, rights: [record] })),
 		};
@@ -281,6 +282,82 @@ suite('Code Style: metadata.roleRights', () => {
 		} finally { await e.cleanup(); }
 	});
 
+	for (const [variant, overrides, expected] of [
+		['пропуск', {}, 'empty'],
+		['право поставщика', { Language: ['Read'] }, 'explicit'],
+		['повреждённый каталог', { Catalog: 'Delete' }, 'invalid'],
+		['конфликт при пропуске', {}, 'conflict'],
+		['конфликт при пустом списке', { Language: [] }, 'conflict'],
+	] as const) {
+		test('#153: Language в каталоге прав — ' + variant, async () => {
+			const e = await environment();
+			try {
+				const catalog = JSON.parse(await fs.readFile(fixturePath('codeStyle', 'role-rights-catalog.json'), 'utf8'));
+				const language = 'Language.Goods', second = 'Language.Қазақша', other = 'LanguageExtra.Goods';
+				const allowed = right(fullName, 'Delete');
+				const denied = { ...right('lAnGuAgE.GOODS'), value: false, restricted: true };
+				const { read, state } = await rightsSource(e, {
+					Ordinary: [allowed, right(other), right('Language.Missing')],
+					Restricted: [denied, allowed],
+				});
+				state.names = [language, second, fullName, other];
+				Object.assign(catalog.rightsByKind, overrides);
+				state.catalog = catalog;
+				if (expected === 'explicit') {
+					const result = roleRightsResult(await read('Restricted'), () => {});
+					assert.equal(result.status, 'ready');
+					const row = result.effectiveRight(language, 'Read');
+					assert.deepEqual(result.rightsByKind.Language, ['Read']);
+					assert.deepEqual([row?.origin, row?.value, row?.restricted], ['explicit', false, true]);
+					return;
+				}
+				const ordinary = await read('Ordinary');
+				if (expected === 'invalid') {
+					const result = roleRightsResult(ordinary, () => {});
+					assert.equal(result.status, 'ready');
+					assert.equal(result.complete, false);
+					assert.equal(result.incomplete?.key, 'role-rights-source-unverified');
+					assert.equal(result.rightsByKind.Language, undefined);
+					assert.equal(result.effectiveRight(language, 'Read')?.value, 'unknown');
+					return;
+				}
+				assert.equal(ordinary.complete, true);
+				assert.deepEqual(ordinary.rightsByKind.Language, []);
+				assert.deepEqual(ordinary.records, [allowed, right(other)]);
+				if (expected === 'empty') {
+					assert.deepEqual(ordinary.objects.map(o => o.fullName), [fullName, 'Configuration.Test', language, second, other]);
+					const selected = selectRoleRights(ordinary, ['Delete']);
+					assert.equal(selected.status, 'ready');
+					assert.deepEqual(selected.objects.map(o => o.fullName), [fullName, other]);
+					assert.deepEqual(selected.records, [allowed]);
+					const result = roleRightsResult(ordinary, () => {});
+					assert.equal(result.status, 'ready');
+					for (const options of [undefined, { includeDenied: false }]) {
+						const rows = [...result.effectiveRights('Delete', options)];
+						assert.deepEqual(rows.map(r => [r.fullName, r.value, r.origin]),
+							[[fullName, true, 'explicit'], [other, 'unknown', 'unknown']]);
+					}
+					for (const name of [language, second]) { assert.equal(result.effectiveRight(name, 'Delete'), undefined); }
+					return;
+				}
+				const before = JSON.stringify(ordinary);
+				const conflict = await read('Restricted');
+				assert.equal(JSON.stringify(ordinary), before);
+				assert.deepEqual(conflict.records, [denied, allowed]);
+				assert.equal(conflict.complete, true);
+				assert.ok(!Object.hasOwn(conflict.rightsByKind, 'Language'));
+				const result = roleRightsResult(conflict, () => {});
+				assert.equal(result.status, 'ready');
+				assert.equal(result.effectiveRight(language, 'Read')?.value, 'unknown');
+				const filtered = roleRightsResult(selectRoleRights(conflict, ['Delete']), () => {});
+				assert.equal(filtered.status, 'ready');
+				assert.deepEqual(filtered.records, [allowed]);
+				assert.deepEqual([...filtered.effectiveRights('Delete')].map(r => [r.fullName, r.value]),
+					[[fullName, true], [language, 'unknown'], [second, 'unknown'], [other, 'unknown']]);
+			} finally { await e.cleanup(); }
+		});
+	}
+
 	test('#74: две роли проверяют права по одной карте владельцев конфигурации', async () => {
 		const e = await environment();
 		try {
@@ -292,6 +369,7 @@ suite('Code Style: metadata.roleRights', () => {
 			assert.deepEqual(manager.records, [nested, root]);
 			assert.deepEqual(searches, [['document.sale.attribute.note', 'document.sale', 'catalog.missing', 'catalog.missing', 'configuration.test']]);
 			const accountant = await read('Accountant');
+			assert.equal(manager.rightsByKind, accountant.rightsByKind);
 			assert.deepEqual(accountant.records, [other]);
 			assert.equal(maps.length, 1);
 			assert.equal(searches[0].at(-1), 'catalog.goods');

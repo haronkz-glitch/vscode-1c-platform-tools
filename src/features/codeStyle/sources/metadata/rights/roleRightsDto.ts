@@ -66,6 +66,8 @@ export function roleRightsCatalog(dto: unknown): {
 			rightsByKind[kind] = rights;
 		}
 		for (const kind of Object.keys(labels)) { rightsByKind[kind] ??= []; }
+		// В модели прав 1С:EDT у Language нет прав роли, а MD-Sparrow может пропустить вид в обоих словарях.
+		rightsByKind.Language ??= [];
 		return { labels, rightsByKind, valid: true };
 	}
 	return { labels, rightsByKind, valid: false };
