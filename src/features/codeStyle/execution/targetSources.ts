@@ -340,7 +340,8 @@ export class TargetSources {
 						if(!entries){this.metadataDependencies.set(ruleId,entries=new Set());}entries.add(dep.group);
 						return await this.provider.readFormIdentities?.(this.project,this.target,names,dep.fileVersion,runToken,this)??new Map();
 					});
-					const needsMode = req.selection.select.some((p) => p.section==='callArguments' && req.dynamicContext===true || p.section === 'contextAssignments' &&
+					const needsMode = req.selection.select.some((p) => p.section==='callArguments' &&
+						(req.dynamicContext === true || (p.filter as { callContext?: string[] } | undefined)?.callContext?.includes('mode')) || p.section === 'contextAssignments' &&
 						!!p.filter?.names?.length && (req.dynamicContext === true || needsFormCompatibility(p.filter.names)));
 					if (!needsMode || !this.provider.readConfiguration) { return reply; }
 					const { compatibilityMode } = await this.readConfiguration(runToken);

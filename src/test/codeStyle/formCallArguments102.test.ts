@@ -6,12 +6,14 @@ import { readFormFixtureJson } from './formReadFixture';
 import { pathToFileURL } from 'node:url';
 import { analyzeBsl } from '../../features/codeStyle/analysis/bsl/analyzeBsl';
 import { assignmentFacts } from '../../features/codeStyle/analysis/bsl/assignmentFacts';
-import { callFacts, commonMethodIndex } from '../../features/codeStyle/analysis/bsl/callFacts';
+import { callFacts, commonMethodSnapshot } from '../../features/codeStyle/analysis/bsl/callFacts';
 import { planCalls, callPart, createCommonLookup } from '../../features/codeStyle/analysis/forms/callArguments';
 import { createFormTypeReads } from '../../features/codeStyle/analysis/forms/dataPaths';
 import { emptyFormParts, selectFormParts } from '../../features/codeStyle/analysis/forms/formSelection';
 import { normalizeFormSelection, selectionNeedsRead } from '../../features/codeStyle/analysis/forms/selection';
 import { createFormModel } from '../../features/codeStyle/analysis/forms/formModel';
+import { runTarget } from '../../features/codeStyle/execution/targetRunner';
+import { effective, environment, rule, token } from './helpers';
 import type { FormCallFilter, FormPartSelection } from '../../features/codeStyle/contracts/form';
 import type { MetadataApi } from '../../features/codeStyle/contracts/metadata';
 import { resolveValueType, valueType, memberResolution } from '../../features/codeStyle/analysis/metadata/resolveTypes';
@@ -54,17 +56,20 @@ function services() {
 }
 async function inspect(text: string, filters: readonly FormCallFilter[] = [baseFilter], opts: {
 	metadata?: MetadataApi; own?: boolean; targetOwn?: boolean; dynamic?: boolean; attrs?: typeof attrs;
+	items?: { name: string; type: string }[]; compatibilityMode?: string;
 	readMethods?: Parameters<typeof createCommonLookup>[1];
 } = {}) {
 	const select = filters.map((filter):FormPartSelection => ({section:'callArguments', filter}));
 	let parses=0;
 	const plan = await planCalls(normalizeFormSelection({select}), async () => { parses++; return callFacts(analyze(text)); }, check, opts.targetOwn ?? opts.own);
-	const model = createFormModel({attributes:opts.attrs ?? attrs, events:[], items:[], commands:[], parameters:[]}, opts.own ?? true);
+	const model = createFormModel({attributes:opts.attrs ?? attrs, events:[], items:opts.items ?? [], commands:[], parameters:[]}, opts.own ?? true);
 	const formRead = selectionNeedsRead(plan.selection), data = formRead ? selectFormParts(model,plan.selection,check) : emptyFormParts(plan.selection);
 	const metadata = opts.metadata ?? services().metadata, common = createCommonLookup(metadata,opts.readMethods ?? (async()=>undefined));
 	const reads = createFormTypeReads({metadata, check});
 	const parts = await Promise.all(data.parts.map((p,i) => {
-		assert.ok(p.section === 'callArguments'); return callPart(plan.selected.get(i)!,p.projection,uri,opts.dynamic ?? false,reads,common,check);
+		assert.ok(p.section === 'callArguments');
+		const projection = p.projection && opts.compatibilityMode ? { ...p.projection, compatibilityMode: opts.compatibilityMode } : p.projection;
+		return callPart(plan.selected.get(i)!, projection, uri, opts.dynamic ?? false, reads, common, check);
 	}));
 	const first = data.parts[0];
 	const projected = first.section === 'callArguments' ? first.projection?.attributes.length : undefined;
@@ -72,24 +77,53 @@ async function inspect(text: string, filters: readonly FormCallFilter[] = [baseF
 }
 const routeReason = 'Не подтверждена сторона или цель вызова.';
 const typeReason = 'Не подтверждён полный тип аргумента.';
+const structureReason = 'Неполная структура вызовов BSL.';
 const cross = 'client-to-server-no-context', context = 'client-to-server-context';
 const bothTransfers: FormCallFilter = { transfers: [context, cross] };
 type ExpectedCall = [callKey: string, side: string, kind: string, transfer: string, type?: string, reason?: string, index?: number];
 
-function expectCalls(result: Awaited<ReturnType<typeof inspect>>, ...sections: ExpectedCall[][]) {
+function expectCalls(result: Awaited<ReturnType<typeof inspect>>, ...sections: (ExpectedCall[] | { damaged: ExpectedCall[] })[]) {
 	assert.equal(result.parses, 1);
 	assert.equal(result.parts.length, sections.length);
-	sections.forEach((expected, i) => {
+	sections.forEach((section, i) => {
+		const expected = Array.isArray(section) ? section : section.damaged;
+		const unscoped = Array.isArray(section) ? [] : [structureReason];
 		const { records, status, coverage } = result.parts[i];
-		const reasons = [...new Set(expected.flatMap(row => row[5] ? [row[5]] : []))].sort();
+		const reasons = [...new Set([...unscoped, ...expected.flatMap(row => row[5] ? [row[5]] : [])])].sort();
 		const state = reasons.length ? 'partial' : 'ready';
 		assert.deepEqual([status, coverage.status, coverage.complete, [...coverage.reasons].sort(), coverage.unscopedReasons],
-			[state, state, !reasons.length, reasons, []]);
+			[state, state, !reasons.length, reasons, unscoped]);
 		assert.deepEqual(records.map(r => [r.callKey, r.key, r.argumentIndex, r.callerSide, r.calleeKind,
 			r.transfer, r.typeNames, r.typesComplete, r.reason, 'cannotCross' in r]),
 			expected.map(([key, side, kind, transfer, type, reason, index = 0]) =>
 				[key, key + ':arg:' + index, index, side, kind, transfer, type ? [type] : [], !!type, reason, false]));
 	});
+}
+
+function expectArgument(code: string, fact: Awaited<ReturnType<typeof inspect>>['records'][number],
+	line: number, character: number, text: string) {
+	assert.deepEqual(fact.location, { uri, range: { start: { line, character }, end: { line, character: character + text.length } } });
+	assert.equal(code.split('\n')[line].slice(character, character + text.length), text);
+}
+
+const exportedSave = 'Procedure Save(A) Export\nEndProcedure';
+const exportedInsert = 'Procedure Insert(Key, Value) Export\nEndProcedure';
+function providers(tools: string | undefined, factory?: string, client = false) {
+	const { metadata } = services();
+	metadata.properties = async fullName => {
+		const name = String(fullName).split('.').at(-1)!;
+		if (!/^(?:Tools|Factory)$/i.test(name)) { return { status: 'skipped', reason: 'unknown receiver' }; }
+		const local = client || name.toLowerCase() === 'factory';
+		const descriptor = pathToFileURL(path.resolve('cf', 'CommonModules', name + '.xml')).href;
+		return { status: 'ready', complete: true, object: id('CommonModule', name, descriptor),
+			properties: { kind: 'CommonModule', internalName: name,
+				commonModule: { global: false, clientManagedApplication: local, server: !local, serverCall: !local } } };
+	};
+	const readMethods = async (url: string) => {
+		const text = /\/Factory\//i.test(url) ? factory : tools;
+		return text === undefined ? undefined : commonMethodSnapshot(analyze(text), check);
+	};
+	return { metadata, readMethods };
 }
 
 suite('Task 102: общие факты фактических аргументов формы', () => {
@@ -240,6 +274,332 @@ suite('Task 102: общие факты фактических аргументо
 		}
 	});
 
+	test('#156: сторона и локальное объявление совпадают в одной сборке', async () => {
+		const caller = '&AtClientAtServerNoContext\nProcedure Run()\nSave(New SpreadsheetDocument);\nEndProcedure\n';
+		const save = 'Procedure Save(A)\nEndProcedure\n';
+		const bySide = '#If Not Server Then\n&AtClient\n' + save + '#Else\n&AtServerNoContext\n' + save + '#EndIf';
+		const filters: FormCallFilter[] = [{}, baseFilter, { callerSides: ['server'], transfers: [cross] }, { transfers: [context] }];
+		const local: ExpectedCall = ['call:2:0', 'both', 'formMethod', 'same-side', 'SpreadsheetDocument'];
+		const open: ExpectedCall = ['call:2:0', 'both', 'formMethod', 'unknown', 'SpreadsheetDocument', routeReason];
+		expectCalls(await inspect(caller + bySide, filters), [local], [], [], []);
+		expectCalls(await inspect(caller + '&AtServerNoContext\n' + save, filters), [open], [open], [], []);
+		expectCalls(await inspect(caller + save, filters), [open], [], [], [open]);
+
+		const client = caller.replace('&AtClientAtServerNoContext', '&AtClient');
+		const conditional = '#If Enabled Then\n&AtServerNoContext\n' + save;
+		const uncertain: ExpectedCall = ['call:2:0', 'client', 'formMethod', 'unknown', 'SpreadsheetDocument', routeReason];
+		expectCalls(await inspect(client + conditional + '#Else\n' + save + '#EndIf', filters), [uncertain], [uncertain], [], [uncertain]);
+		const missing: ExpectedCall = ['call:2:0', 'client', 'unknown', 'unknown', 'SpreadsheetDocument', routeReason];
+		expectCalls(await inspect(client + conditional + '#EndIf', [{}, baseFilter, { calleeKinds: ['commonModule'] }]),
+			[missing], [missing], [missing]);
+		expectCalls(await inspect(client + '&AtServerNoContext\n' + save + '&AtClient\n&AtServer\n' + save, [{}, baseFilter]),
+			[uncertain], [uncertain]);
+	});
+
+	test('#156: пятый флаг не разрывает общую ветвь вызова и клиентского объявления', async () => {
+		const prefix = '#If WebClient Or MobileClient Then\n#EndIf\n';
+		const branch = '#If ThinClient Or ThickClientManagedApplication Or ThickClientOrdinaryApplication Then\n';
+		const caller = '&AtClient\nProcedure Run()\nLocal(Rows);\nEndProcedure\n';
+		const target = '&AtClient\nProcedure Local(Data)\nEndProcedure\n';
+		const filters = [{}, baseFilter];
+		const together = prefix + branch + caller + target + '#EndIf';
+		expectCalls(await inspect(together, filters), [['call:5:0', 'client', 'formMethod', 'same-side', 'FormDataCollection']], []);
+
+		const missing: ExpectedCall = ['call:4:0', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason];
+		expectCalls(await inspect(prefix + caller + branch + target + '#EndIf', filters), [missing], [missing]);
+		const ambiguous: ExpectedCall = ['call:5:0', 'client', 'formMethod', 'unknown', 'FormDataCollection', routeReason];
+		expectCalls(await inspect(prefix + branch + caller + target + target + '#EndIf', filters), [ambiguous], [ambiguous]);
+	});
+
+	test('#156: одноимённые функция и переменная при первой и повторной записи', async () => {
+		const code = '&AtClient\nProcedure Run(Input)\nX = X(Rows);\nX.Insert("Key", Rows);\nX = X(Input);\nEndProcedure\n' +
+			'&AtServerNoContext\nFunction X(Val Data)\nX = New Structure;\nX.Insert("Count", 0);\nReturn X;\nEndFunction';
+		for (const transfer of [cross, context] as const) {
+			const input = transfer === cross ? code : code.replace('&AtServerNoContext', '&AtServer');
+			const calls: ExpectedCall[] = [
+				['call:2:4', 'client', 'formMethod', transfer, 'FormDataCollection'],
+				['call:4:4', 'client', 'formMethod', transfer, undefined, typeReason],
+			];
+			const actual = await inspect(input, [{}, baseFilter, { calleeKinds: ['formMethod'], transfers: [transfer] }]);
+			expectCalls(actual, [
+				calls[0],
+				['call:3:0', 'client', 'other', 'same-side', 'String'],
+				['call:3:0', 'client', 'other', 'same-side', 'FormDataCollection', undefined, 1],
+				calls[1],
+				['call:9:0', 'server', 'other', 'same-side', 'String'],
+				['call:9:0', 'server', 'other', 'same-side', 'Number', undefined, 1],
+			], transfer === cross ? calls : [], calls);
+			expectArgument(input, actual.records[0], 2, 6, 'Rows');
+		}
+	});
+
+	test('#156: ветви в списках аргументов, независимые вложенные вызовы и конструктор', async () => {
+		const code = moduleText('Save(\n#If Client Then\nRows\n#Else\nTree\n#EndIf\n);\n' +
+			'X = New HTTPConnection("host",\n#If Client Then\n1\n#Else\n2\n#EndIf\n);');
+		const saved: ExpectedCall = ['call:2:0', 'client', 'formMethod', cross, 'FormDataCollection'];
+		const selected = await inspect(code, [{}, baseFilter]);
+		expectCalls(selected, [saved], [saved]);
+		expectArgument(code, selected.records[0], 4, 0, 'Rows');
+		const nested = moduleText('Save(Other(\n#If Client Then\n1, 2\n#Else\n3\n#EndIf\n), Rows);');
+		const outer: ExpectedCall[] = [
+			['call:2:0', 'client', 'formMethod', cross, undefined, typeReason],
+			['call:2:0', 'client', 'formMethod', cross, 'FormDataCollection', undefined, 1],
+		];
+		const result = await inspect(nested, [{}, baseFilter]);
+		expectCalls(result, [...outer, ['call:2:5', 'client', 'unknown', 'unknown', 'Number', routeReason],
+			['call:2:5', 'client', 'unknown', 'unknown', 'Number', routeReason, 1]], outer);
+		expectArgument(nested, result.records[1], 8, 3, 'Rows');
+		for (const alternative of ['Tree', '']) {
+			const ambiguous = moduleText('Save(\n#If Flag Then\nRows\n#Else\n' + alternative + '\n#EndIf\n, Save(Sheet));');
+			const remaining: ExpectedCall[] = [
+				['call:2:0', 'client', 'formMethod', cross, undefined, typeReason, 1],
+				['call:8:2', 'client', 'formMethod', cross, 'SpreadsheetDocument'],
+			];
+			expectCalls(await inspect(ambiguous, [{}, baseFilter]), { damaged: remaining }, { damaged: remaining });
+		}
+	});
+
+	test('#156: повреждённый метод сохраняет общую причину и независимое замечание', async () => {
+		const code = moduleText('ПоказатьЗначение(, Rows);\nSave(Rows);') + '&AtClient\nProcedure Broken()\nBad(;\nEndProcedure';
+		const saved: ExpectedCall = ['call:3:0', 'client', 'formMethod', cross, 'FormDataCollection'];
+		const result = await inspect(code, [baseFilter, {}]);
+		expectCalls(result, { damaged: [saved] }, { damaged: [
+			['call:2:0', 'client', 'other', 'same-side', 'FormDataCollection', undefined, 1], saved,
+		] });
+		const script = require(path.resolve(fixturePath(), '..', '..', '..', 'user-rules', 'form-data-by-value-to-server.js'));
+		const checked = await script.check({ checkCancellation: check, analyzeForm: async () => result });
+		assert.deepEqual(checked.checkedPropertyKeys, ['call:3:0']);
+		assert.deepEqual(checked.issues.map((i: { anchor: string }) => i.anchor), ['call:3:0']);
+		assert.deepEqual(checked.unchecked, [{ code: 'form-source-partial', reason: structureReason }]);
+		const brokenTarget = moduleText('Save(Rows);').replace('Procedure Save(Val X)', 'Procedure Save(Val X)\nBad(;');
+		const unknown: ExpectedCall = ['call:2:0', 'client', 'formMethod', 'unknown', 'FormDataCollection', routeReason];
+		expectCalls(await inspect(brokenTarget, [{}, baseFilter]), { damaged: [unknown] }, { damaged: [unknown] });
+	});
+
+	test('#156: глобальные методы, контекст формы, обязательные позиции и границы совместимости', async () => {
+		const full: ExpectedCall[] = [], filtered: ExpectedCall[] = [];
+		const statements: [string, number, boolean?][] = [
+			['ПоказатьЗначение(, Rows)', 1], ['ShowMessageBox(, Rows,,)', 1], ['ВыполнитьОбработкуОповещения(Rows)', 0],
+			['RunCallback(Rows,)', 0], ['Закрыть(Rows)', 0], ['NotifyChoice(Rows,)', 0],
+			['ShowValue(Rows,)', 0, false], ['ПоказатьПредупреждение(, Rows,,,)', 1, false],
+			['RunCallback(, Rows)', 1, false], ['ОповеститьОВыборе(, Rows)', 1, false], ['Close(Rows,)', 0, false],
+		];
+		for (const [i, [, index, known]] of statements.entries()) {
+			const key = 'call:' + (i + 2) + ':0';
+			if (known === false) {
+				const row: ExpectedCall = [key, 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason, index];
+				full.push(row);
+				filtered.push(row);
+			} else {
+				full.push([key, 'client', 'other', 'same-side', 'FormDataCollection', undefined, index]);
+			}
+		}
+		expectCalls(await inspect(moduleText(statements.map(([s]) => s + ';').join('\n')), [{}, baseFilter]), full, filtered);
+		const open = moduleText('ОткрытьФорму("CommonForm.A",,,,,,, Rows);\nOpenForm("CommonForm.A",,,,,,,, Rows);');
+		const tooMany: ExpectedCall = ['call:3:0', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason, 8];
+		const wide: ExpectedCall[] = [
+			['call:2:0', 'client', 'other', 'unknown', 'String', routeReason],
+			['call:2:0', 'client', 'other', 'unknown', 'FormDataCollection', routeReason, 7],
+			['call:3:0', 'client', 'unknown', 'unknown', 'String', routeReason], tooMany,
+		];
+		expectCalls(await inspect(open, [{}, baseFilter, { transfers: ['unknown'] }]), wide, [tooMany], wide);
+		const one: ExpectedCall = ['call:2:0', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason];
+		const actual: ExpectedCall = ['call:2:0', 'client', 'formMethod', cross, 'FormDataCollection'];
+		const shadow = moduleText('ShowValue(Rows);') + '&AtServerNoContext\nProcedure ShowValue(X)\nEndProcedure';
+		expectCalls(await inspect(shadow, [{}, baseFilter]), [actual], [actual]);
+		const server = moduleText('ShowValue(, Rows);').replace('&AtClient', '&AtServer');
+		expectCalls(await inspect(server, [{}, baseFilter]), [['call:2:0', 'server', 'unknown', 'unknown', 'FormDataCollection', routeReason, 1]], []);
+		for (const name of ['Object', 'Rows']) {
+			const main = attrs.map(a => ({ ...a, main: a.name === name }));
+			const result = await inspect(moduleText('Записать(Rows);'), [{}, baseFilter], { attrs: main });
+			if (name === 'Object') { expectCalls(result, [['call:2:0', 'client', 'other', 'unknown', 'FormDataCollection', routeReason]], []); }
+			else { expectCalls(result, [one], [one]); }
+		}
+		for (const [name, patch, args] of [['СтрШаблон', 5, 'Rows'], ['StrFind', 6, 'Rows, "x"']] as const) {
+			for (const enabled of [true, false]) {
+				const mode = 'Version8_3_' + (enabled ? patch : patch - 1);
+				const row: ExpectedCall = enabled ? ['call:2:0', 'client', 'other', 'same-side', 'FormDataCollection'] : one;
+				const expected = [row];
+				if (patch === 6) { expected.push(['call:2:0', 'client', row[2], row[3], 'String', row[5], 1]); }
+				expectCalls(await inspect(moduleText(name + '(' + args + ');'), [{}, baseFilter], { compatibilityMode: mode }),
+					expected, enabled ? [] : [one]);
+			}
+		}
+		const nstr = moduleText('Текст = НСтр(Аргумент);', 'Аргумент');
+		expectCalls(await inspect(nstr, [{}, baseFilter]), [['call:2:8', 'client', 'other', 'same-side', undefined, typeReason]], []);
+		const execute = moduleText('Выполнить(Save(Rows));');
+		const dynamic: ExpectedCall[] = [['call:2:0', 'client', 'unknown', 'unknown', undefined, routeReason],
+			['call:2:10', 'client', 'formMethod', cross, 'FormDataCollection']];
+		expectCalls(await inspect(execute, [{}, baseFilter]), dynamic, dynamic);
+	});
+
+	test('#156: смешанный вид цели, противоположные ветви и входы с обеих сторон', async () => {
+		const client = providers(exportedInsert, undefined, true);
+		const code = moduleText('If Flag Then\nX = New Structure;\nElse\nX = Tools;\nEndIf;\nX.Insert("Key", Rows);');
+		const mixed: ExpectedCall[] = [
+			['call:7:0', 'client', 'unknown', 'same-side', 'String'],
+			['call:7:0', 'client', 'unknown', 'same-side', 'FormDataCollection', undefined, 1],
+		];
+		const onlySome: ExpectedCall[] = [
+			['call:7:0', 'client', 'unknown', 'same-side', 'String', routeReason],
+			['call:7:0', 'client', 'unknown', 'same-side', 'FormDataCollection', routeReason, 1],
+		];
+		expectCalls(await inspect(code, [{}, baseFilter, { calleeKinds: ['formMethod'] }, { calleeKinds: ['commonModule'] }], client),
+			mixed, [], [], onlySome);
+
+		const byFlag = moduleText('#If Flag Then\nX = New Structure;\n#Else\nX = Tools;\n#EndIf\n' +
+			'#If Flag Then\nX.Insert("Key", Rows);\n#Else\nX.Insert("Key", Rows);\n#EndIf');
+		const server = providers(exportedInsert);
+		const incoming: ExpectedCall = ['call:10:0', 'client', 'commonModule', cross, 'FormDataCollection', undefined, 1];
+		const result = await inspect(byFlag, [{}, baseFilter], server);
+		expectCalls(result, [
+			['call:8:0', 'client', 'other', 'same-side', 'String'],
+			['call:8:0', 'client', 'other', 'same-side', 'FormDataCollection', undefined, 1],
+			['call:10:0', 'client', 'commonModule', cross, 'String'], incoming,
+		], [incoming]);
+		expectArgument(byFlag, result.parts[1].records[0], 10, 16, 'Rows');
+
+		const dual = '&AtClientAtServerNoContext\nProcedure Run()\n#If Client Then\nX = Tools;\n#Else\nX = New Structure;\n#EndIf\n' +
+			'Consume(X);\nEndProcedure\n&AtServerNoContext\nProcedure Consume(P)\nP.Insert("Key", New SpreadsheetDocument);\nEndProcedure';
+		const consumed: ExpectedCall = ['call:7:0', 'both', 'formMethod', 'unknown', undefined, routeReason];
+		expectCalls(await inspect(dual, [{}, baseFilter, { calleeKinds: ['commonModule'] }], server), [consumed,
+			['call:11:0', 'server', 'unknown', 'same-side', 'String'],
+			['call:11:0', 'server', 'unknown', 'same-side', 'SpreadsheetDocument', undefined, 1],
+		], [consumed], [
+			['call:11:0', 'server', 'unknown', 'same-side', 'String', routeReason],
+			['call:11:0', 'server', 'unknown', 'same-side', 'SpreadsheetDocument', routeReason, 1],
+		]);
+	});
+
+	test('#156: достигающие записи получателя, копирование, подмена и границы сигнатур', async () => {
+		const before = 'X = New Structure;\n';
+		for (const [prefix, proven, params = '', preamble = ''] of [
+			[before, true], ['Source = Новый Структура;\nX = Source;\nSource = External;\n', true],
+			[before + 'X = External;\n', false], ['X = External;\n' + before, true],
+			['If Ready Then\nX = New Structure;\nElse\nX = New Structure;\nEndIf;\n', true],
+			[before + 'If Ready Then\nX = External;\nEndIf;\n', false],
+			[before + 'While Ready Do\nIf F Then\nX = External;\nBreak;\nEndIf;\nX = New Structure;\nEndDo;\n', false],
+			[before + 'Try\nChange(X);\nExcept\nEndTry;\n', false],
+			[before + 'Change(X);\n', false], [before + 'Execute(Text);\n', false],
+			['', false, 'X'], ['', false, '', 'Var X;\n'], ['X = GetUnknown();\n', false],
+		] as const) {
+			const code = preamble + moduleText(prefix + 'X.Insert("k", Rows);', params || 'External');
+			const key = 'call:' + (1 + (preamble + prefix).split('\n').length) + ':0';
+			const kind = proven ? 'other' : 'unknown', transfer = proven ? 'same-side' : 'unknown';
+			const heavy: ExpectedCall = [key, 'client', kind, transfer, 'FormDataCollection', proven ? undefined : routeReason, 1];
+			const filters = [{ calleeNames: ['Insert'] }, { ...baseFilter, calleeNames: ['Insert'] }];
+			expectCalls(await inspect(code, filters, providers(undefined)), [
+				[key, 'client', kind, transfer, 'String', proven ? undefined : routeReason], heavy,
+			], proven ? [] : [heavy]);
+		}
+		const inBranch = moduleText('If Ready Then\nX = New Structure;\nX = X.Вставить(Rows);\nEndIf;\n' +
+			'While Ready Do\nX = Новый Массив;\nX.Добавить(Rows);\nEndDo;');
+		expectCalls(await inspect(inBranch, [{}, baseFilter]), [
+			['call:4:4', 'client', 'other', 'same-side', 'FormDataCollection'],
+			['call:8:0', 'client', 'other', 'same-side', 'FormDataCollection'],
+		], []);
+		const calls = moduleText('X = New Structure;\nX.Insert(, Rows);\nY = New Array;\nY.Add(Rows,);\n' +
+			'Z = Новый СписокЗначений;\nZ.Добавить(,,,Rows);\nZ.Add(,,,,Rows);');
+		const bad: ExpectedCall[] = [
+			['call:3:0', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason, 1],
+			['call:5:0', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason],
+			['call:8:0', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason, 4],
+		];
+		expectCalls(await inspect(calls, [{}, baseFilter]), [
+			bad[0], bad[1], ['call:7:0', 'client', 'other', 'same-side', 'FormDataCollection', undefined, 3], bad[2],
+		], bad);
+	});
+
+	test('#156: все входы и возвраты локальной функции, обработчики и рекурсия', async () => {
+		const code = '&AtClient\nProcedure Consume(P)\nP.Insert("k", Rows);\nEndProcedure\n' +
+			'&AtClient\nProcedure Run(External)\nConsume(Make());\nEndProcedure\n' +
+			'&AtClient\nFunction Make()\nIf Flag Then\nReturn New Structure;\nEndIf;\nReturn New Structure;\nEndFunction';
+		const known: ExpectedCall[] = [
+			['call:2:0', 'client', 'other', 'same-side', 'String'],
+			['call:2:0', 'client', 'other', 'same-side', 'FormDataCollection', undefined, 1],
+		];
+		const open: ExpectedCall[] = [
+			['call:2:0', 'client', 'unknown', 'unknown', 'String', routeReason],
+			['call:2:0', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason, 1],
+		];
+		const caller: ExpectedCall = ['call:6:0', 'client', 'formMethod', 'same-side', undefined, typeReason];
+		expectCalls(await inspect(code, [{}, baseFilter]), [...known, caller], []);
+		for (const input of [
+			code.replace('Return New Structure;', 'Return DynamicValue;'),
+			code.replace('Consume(Make());', 'Consume(Make());\nConsume(External);'),
+			code.replace('Consume(P)', 'Consume(P) Export'),
+			code.replace('Consume(Make());', 'Consume(Make());\nAttachIdleHandler("Consume", 1);'),
+			code.replace('Return New Structure;', 'Return Make();'),
+		]) {
+			expectCalls(await inspect(input, [{}, baseFilter].map(f => ({ ...f, calleeNames: ['Insert'] })), providers(undefined)),
+				open, [open[1]]);
+		}
+	});
+
+	test('#156: корень, владелец, тип шага, индекс, результат метода и текущие данные', async () => {
+		// Исследуем получатель Rows до его возможной передачи по ссылке.
+		const input = moduleText('Rows.Get(0).Property(Rows);\nВыбранныеПоля.Удалить(Rows);\nЭлементы.ВыбранныеПоля.Развернуть(Rows);\n' +
+			'Object.Lines.Delete(Rows);\nObject.Lines[0].Property(Rows);\n' +
+			'Элементы.ВыбранныеПоля.ТекущиеДанные.Свойство(Rows);\nObject.Missing.Delete(Rows);\nMixed.Delete(Rows);');
+		const options = { attrs: [...attrs, { name: 'ВыбранныеПоля', type: { types: ['v8:ValueTable'] } }],
+			items: [{ name: 'ВыбранныеПоля', type: 'Table' }] };
+		const result = await inspect(input, [{}, baseFilter], options);
+		const open: ExpectedCall[] = [
+			['call:7:23', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason],
+			['call:8:7', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason],
+			['call:9:0', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason],
+		];
+		expectCalls(result, [
+			['call:2:0', 'client', 'other', 'same-side', 'Number'],
+			['call:2:12', 'client', 'other', 'same-side', 'FormDataCollection'],
+			['call:3:0', 'client', 'other', 'same-side', 'FormDataCollection'],
+			['call:4:9', 'client', 'other', 'same-side', 'FormDataCollection'],
+			['call:5:7', 'client', 'other', 'same-side', 'FormDataCollection'],
+			['call:6:16', 'client', 'other', 'same-side', 'FormDataCollection'], ...open,
+		], open);
+		expectArgument(input, result.records[4], 5, 20, 'Rows');
+		const changed = moduleText('Элементы.ВыбранныеПоля.Развернуть(Rows);');
+		const missing: ExpectedCall = ['call:2:9', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason];
+		expectCalls(await inspect(changed, [{}, baseFilter], { ...options, items: [] }), [missing], [missing]);
+	});
+
+	test('#156: поставщик, статический псевдоним и применимость экспорта', async () => {
+		const code = moduleText('Alias = Tools;\nAlias.Save(New SpreadsheetDocument);');
+		const saved: ExpectedCall = ['call:3:0', 'client', 'commonModule', cross, 'SpreadsheetDocument'];
+		const open: ExpectedCall = ['call:3:0', 'client', 'commonModule', 'unknown', 'SpreadsheetDocument', routeReason];
+		const unknown: ExpectedCall = ['call:3:0', 'client', 'unknown', 'unknown', 'SpreadsheetDocument', routeReason];
+		const server = providers('#If Server Then\n' + exportedSave + '\n#EndIf');
+		const result = await inspect(code, [{}, baseFilter], { ...server, targetOwn: false, own: true });
+		assert.equal(result.formRead, true);
+		expectCalls(result, [saved], [saved]);
+		expectArgument(code, result.records[0], 3, 11, 'New SpreadsheetDocument');
+		expectCalls(await inspect(code, [{}, baseFilter], { ...server, targetOwn: false, own: false }), [unknown], [unknown]);
+		const local = providers(exportedSave, undefined, true);
+		expectCalls(await inspect(code, [{}, baseFilter], local), [['call:3:0', 'client', 'commonModule', 'same-side', 'SpreadsheetDocument']], []);
+		const guarded = moduleText('#Если МобильныйКлиент Тогда\nTools.Save(New SpreadsheetDocument);\n#КонецЕсли');
+		expectCalls(await inspect(guarded, [{}, baseFilter], local),
+			[['call:3:0', 'unknown', 'commonModule', 'unknown', 'SpreadsheetDocument', routeReason]], []);
+		for (const text of [undefined, '#If Server And Flag Then\n' + exportedSave + '\n#EndIf',
+			exportedSave.replace('Save(A)', 'Save(A, B)'), exportedSave + '\nProcedure Broken()\nBad(;\nEndProcedure']) {
+			expectCalls(await inspect(code, [{}, baseFilter], providers(text)), [open], [open]);
+		}
+		const throughFactory = moduleText('Alias = Factory.Make("Tools");\nAlias.Save(New SpreadsheetDocument);');
+		const factory = 'Function Make(Name) Export\nReturn Eval(Name);\nEndFunction';
+		const factoryCall: ExpectedCall = ['call:2:8', 'client', 'commonModule', 'same-side', 'String'];
+		expectCalls(await inspect(throughFactory, [{}, baseFilter], providers(exportedSave, factory)), [factoryCall, saved], [saved]);
+		for (const body of ['Return Other;', 'X = New Structure("A", Change(Name));\nReturn Eval(Name);']) {
+			const fake = providers(exportedSave, factory.replace('Return Eval(Name);', body));
+			expectCalls(await inspect(throughFactory, [{}, baseFilter], fake), [factoryCall, unknown], [unknown]);
+		}
+		const dynamic = throughFactory.replace('"Tools"', 'External').replace('Click()', 'Click(External)');
+		expectCalls(await inspect(dynamic, [{}, baseFilter], providers(exportedSave, factory)),
+			[['call:2:8', 'client', 'commonModule', 'same-side', undefined, typeReason], unknown], [unknown]);
+		const defaultName = moduleText('Alias = Make();\nAlias.Save(New SpreadsheetDocument);') +
+			'&AtClient\nFunction Make(Name = "Tools")\nReturn Eval(Name);\nEndFunction';
+		expectCalls(await inspect(defaultName, [{}, baseFilter], server),
+			[saved, ['call:10:7', 'client', 'other', 'same-side', undefined, typeReason]], [saved]);
+	});
+
 	test('A1/A2: пять типов, безопасная строка и ссылка поля, пакетный общий префикс', async () => {
 		const {metadata,batches} = services();
 		const code = moduleText('Save(Object, Object.Lines, Tree, Records, Sheet);\nSave(Object.Lines[0], Object.Lines[0].Product, 35, New Array, NumberField);');
@@ -269,18 +629,18 @@ suite('Task 102: общие факты фактических аргументо
 			let props=0,loads=0; const {metadata} = services();
 			metadata.properties = async () => { props++; return {status:'ready',complete:true,object:id('CommonModule','Tools',pathToFileURL(descriptor).href),
 				properties:{kind:'CommonModule',internalName:'Tools',commonModule:{global:false,server:true,serverCall:true,clientManagedApplication:false}}}; };
-			const readMethods = async (uri: string) => { loads++; assert.equal(uri,expected); return commonMethodIndex(analyze('Procedure Save(A) Export\nEndProcedure'),check); };
+			const readMethods = async (uri: string) => { loads++; assert.equal(uri,expected); return commonMethodSnapshot(analyze(exportedSave),check); };
 			const one = await inspect(moduleText('Tools.Save(Rows);\nTools.Save(Rows);'),[baseFilter],{metadata,readMethods});
 			assert.deepEqual(one.records.map(x=>[x.calleeKind,x.transfer,x.typesComplete]),Array(2).fill(['commonModule','client-to-server-no-context',true]));
 			assert.deepEqual([props,loads],[1,1]);
 			const shadow = await inspect(moduleText('Tools = Get();\nTools.Save(Rows);'),[baseFilter],{metadata,readMethods});
 			assert.equal(shadow.records.at(-1)?.transfer,'unknown'); assert.deepEqual([props,loads],[1,1]);
-			const gone = await inspect(moduleText('Tools.Save(Rows);'),[baseFilter],{metadata,readMethods:async()=>new Map()});
+			const gone = await inspect(moduleText('Tools.Save(Rows);'),[baseFilter],{metadata,readMethods:async()=>({complete:true, methods:new Map()})});
 			assert.equal(gone.records[0].transfer,'unknown');
 			for (const declaration of ['&AtClient\nProcedure Save(A) Export', 'Procedure Save(A)', '&Unknown\nProcedure Save(A) Export']) {
 				const result = await inspect(moduleText('Tools.Save(Rows);'), [baseFilter], {
 					metadata,
-					readMethods: async () => commonMethodIndex(analyze(declaration + '\nEndProcedure'), check),
+					readMethods: async () => commonMethodSnapshot(analyze(declaration + '\nEndProcedure'), check),
 				});
 				assert.equal(result.records[0].transfer, 'unknown');
 				assert.equal(result.parts[0].coverage.status, 'partial');
@@ -364,7 +724,7 @@ suite('Task 102: общие факты фактических аргументо
 		const borrowed=await inspect(moduleText('Save(Rows);'),[baseFilter],{own:false});
 		assert.equal(borrowed.records[0].transfer,'unknown'); assert.equal(borrowed.records[0].typesComplete,false);
 	});
-	for (const format of ['designer','edt']) {
+	for (const format of ['designer','edt'] as const) {
 		test('A1: настоящий MD-Sparrow rev.1 и сохранённый модуль '+format, async function () {
 			const jar = process.env.MD_SPARROW_JAR;
 			if (!jar) { this.skip(); return; }
@@ -378,6 +738,48 @@ suite('Task 102: общие факты фактических аргументо
 			assert.equal(records.length,5);
 			assert.ok(records.every(r=>r.typesComplete), JSON.stringify(model.attributes));
 			assert.deepEqual(records.map(r=>r.typeNames[0]), ['FormDataStructure','FormDataCollection','FormDataTree','FormDataStructureAndCollection','SpreadsheetDocument']);
+
+			const e = await environment();
+			try {
+				const targetUri = pathToFileURL(path.join(e.dir, format === 'edt' ? 'Form.form' : 'Form.xml')).href;
+				const moduleUri = pathToFileURL(path.join(e.dir, 'Module.bsl')).href;
+				const target = { ...e.target, format, uri: targetUri, sourceKind: 'form' as const,
+					form: { own: true, descriptorUri: targetUri, moduleUri } };
+				const input = moduleText('ThisForm.Rows.Delete(New SpreadsheetDocument);');
+				const attributes: typeof attrs = model.attributes;
+				const tree = attributes.find(a => a.name === 'Tree');
+				assert.ok(tree);
+				for (const changeOwner of [false, true]) {
+					const form = createFormModel(changeOwner ? { ...model, attributes: attributes.map(
+						a => a.name === 'Rows' ? { ...a, type: tree.type } : a) } : model, true);
+					const sourceVersion = changeOwner ? '2' : '1';
+					const data = { project: e.project, target, targetUri, sourceVersion, prefetched: {} };
+					const ref = { id: 'test-a', kind: 'builtin' as const, definitionRevision: 1, settings: { ...effective, area: 'forms' as const } };
+					let read = 0;
+					const [pair] = await runTarget(data, [ref], () => rule(ref.id, { area: 'forms', sourceKinds: ['form'], check: async ctx => {
+						const { parts } = await ctx.analyzeForm({ select: [{ section: 'callArguments', filter: baseFilter }] });
+						assert.equal(parts.length, 1);
+						const part = parts[0];
+						assert.ok(part.section === 'callArguments');
+						assert.deepEqual(Object.keys(part).sort(), ['coverage', 'records', 'section', 'status']);
+						assert.equal(part.status, changeOwner ? 'partial' : 'ready');
+						assert.deepEqual(part.records.map(r => [r.callKey, r.reason]), changeOwner ? [['call:2:9', routeReason]] : []);
+						return [];
+					} }), token, () => token, async (_id, request) => {
+						if (request.kind === 'readRelated') { return { uri: moduleUri, version: '1', text: input }; }
+						if (request.kind === 'resolveLocations') { return request.uris.map(u => [u, u] as [string, string]); }
+						if (request.kind !== 'readFormParts') { return assert.fail('Неожиданный запрос ' + request.kind); }
+						read++;
+						const response = selectFormParts(form, normalizeFormSelection(request.selection, true), check);
+						const part = response.parts[0];
+						assert.ok(part.section === 'callArguments' && part.projection);
+						assert.deepEqual(part.projection.attributes.map(a => a.name), ['Rows']);
+						return response;
+					});
+					assert.equal(pair.status, 'completed', JSON.stringify(pair.error));
+					assert.equal(read, 1);
+				}
+			} finally { await e.cleanup(); }
 		});
 	}
 	test('A5: пустой фильтр без чтения; известная identity при partial; независимость вызовов', async () => {
@@ -398,18 +800,19 @@ suite('Task 102: общие факты фактических аргументо
 		assert.deepEqual(broken.unverifiedPropertyKeys, []);
 
 		const code = '&НаКлиенте\nПроцедура Кнопка(Параметр)\nСтрока(Сохранить(Параметр, Rows, Tree));\n' +
-			'Неизвестно(Rows);\nСохранить(Параметр);\nКонецПроцедуры\n' +
+			'Неизвестно(Rows);\nМодуль = Tools;\nМодуль.Save(Параметр);\nКонецПроцедуры\n' +
 			'&НаСервереБезКонтекста\nФункция Сохранить(А, Б = 0, В = 0)\nКонецФункции';
-		const nested = await inspect(code, [baseFilter, {}]);
+		const nested = await inspect(code, [baseFilter, {}], providers(exportedSave));
 		const key = 'call:2:7';
 		const selected: ExpectedCall[] = [
 			[key, 'client', 'formMethod', cross, undefined, typeReason],
 			[key, 'client', 'formMethod', cross, 'FormDataCollection', undefined, 1],
 			[key, 'client', 'formMethod', cross, 'FormDataTree', undefined, 2],
 			['call:3:0', 'client', 'unknown', 'unknown', 'FormDataCollection', routeReason],
-			['call:4:0', 'client', 'formMethod', cross, undefined, typeReason],
+			['call:5:0', 'client', 'commonModule', cross, undefined, typeReason],
 		];
 		expectCalls(nested, selected, [['call:2:0', 'client', 'other', 'same-side', undefined, typeReason], ...selected]);
+		expectArgument(code, nested.records[4], 5, 12, 'Параметр');
 		const actual = await script.check({ checkCancellation: check, analyzeForm: async () => ({ parts: [nested.parts[0]] }) });
 		assert.equal(actual.issues.length, 1);
 		const [issue] = actual.issues;
@@ -419,10 +822,10 @@ suite('Task 102: общие факты фактических аргументо
 		assert.equal(code.split('\n')[start.line].slice(start.character, end.character), 'Rows');
 		assert.deepEqual(issue.propertyFindings, [{ propertyKey: key, message: issue.message }]);
 		assert.deepEqual(actual.checkedPropertyKeys, [key]);
-		assert.deepEqual(actual.unverifiedPropertyKeys, ['call:3:0', 'call:4:0']);
+		assert.deepEqual(actual.unverifiedPropertyKeys, ['call:3:0', 'call:5:0']);
 		assert.deepEqual(actual.unchecked, [
 			{ code: 'form-call-unknown', reason: routeReason, propertyKeys: ['call:3:0'] },
-			{ code: 'form-call-unknown', reason: typeReason, propertyKeys: ['call:4:0'] },
+			{ code: 'form-call-unknown', reason: typeReason, propertyKeys: ['call:5:0'] },
 		]);
 	});
 });

@@ -5,11 +5,14 @@ import { metadataNameLiteral, platformMethod, type PlatformCall } from './platfo
 import { createBranchTracker } from './branchTracker';
 import { appendGroup } from './orderedGroups';
 import { tokenStructure } from './tokenStructure';
+import { providerBody, providerReader, type ProviderBody, type ProviderResult } from './providerReturn';
+import { compilationConditions } from './compilationConditions';
 import type { BslAnalysisResult, BslCodeBody, BslCodeToken, BslModel, BslToken } from './types';
 
 type Method = Extract<BslCodeBody, { name: BslToken }>;
 export type Side = BslCallSide;
 export interface CallMethod { name: string; side: Side; noContext: boolean; exported: boolean; conditional: boolean; byValue: ReadonlySet<number>;
+	compileMask?: number; guaranteedMask?: number; defaults?: ReadonlySet<number>;
 	parameters?: () => FlowProviderExport['parameters']; signature?: Omit<BslExportFact, 'name'>; explicitSide?: Side; availabilityGuard?: AvailabilityGuard; prospectiveSide?: Side; asynchronous?: true }
 export type CallExpression = { type: 'unknown' } | { type: 'value'; name: string }
 	| { type: 'path'; root: string; steps: readonly ({ field: string } | { index: true })[] };
@@ -20,6 +23,7 @@ export interface CallSite {
 	availabilityPath?: 'server' | 'non-mobile' | 'other';
 	/** Legacy argument projection keeps its prior scope; these are not neutral direct call sites. */
 	neutralExcluded?: true;
+	ambiguousArguments?: true;
 	platform?: PlatformCall;
 	args: readonly { index: number; from: number; end: number; range: RangeDto; expression: CallExpression; literalString?: string }[];
 }
@@ -27,6 +31,7 @@ export interface CallFacts {
 	complete: boolean;
 	calls: readonly CallSite[];
 	methods: ReadonlyMap<string, readonly CallMethod[]>;
+	source?: { model: BslModel; caller: CallScopeIndex; moduleVars: ReadonlySet<string> };
 }
 
 const lower = (t: BslToken) => t.text.toLowerCase();
@@ -101,7 +106,7 @@ export function indexModel(model: BslModel, check: () => void) {
 	}
 	return { ts, pairs, context, complete };
 }
-function expression(ts: readonly BslToken[], pairs: ReadonlyMap<number, number>, start: number, end: number): CallExpression {
+export function expression(ts: readonly BslToken[], pairs: ReadonlyMap<number, number>, start: number, end: number): CallExpression {
 	while (ts[start]?.text === '(' && pairs.get(start) === end - 1) { start++; end--; }
 	if (start >= end) { return unknown; }
 	const t = ts[start], single = end === start + 1;
@@ -173,10 +178,12 @@ export function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	const { ts, pairs } = ix, from = m.headerStart.codeIndex, head = m.headerEnd.codeIndex, end = m.boundary.codeIndex;
 	const declared = new Set<string>(), params = new Set<string>(), bareWrites = new Set<string>();
 	const byValue = new Set<number>();
+	let defaults: Set<number> | undefined;
 	let nextName = true, arg = 0;
 	const parameterEnd = pairs.get(from + 2) ?? head;
 	for (let i = from + 3; i < parameterEnd; i++) {
 		if (ts[i].text === ',') { nextName = true; arg++; }
+		else if (ts[i].text === '=') { (defaults ??= new Set()).add(arg); }
 		else if (nextName && /^(?:знач|val)$/iu.test(ts[i].text)) { byValue.add(arg); }
 		else if (nextName && identifier(ts[i]) && !/^(?:знач|val)$/iu.test(ts[i].text)) { params.add(lower(ts[i])); nextName = false; }
 		i = pairs.get(i) ?? i;
@@ -205,6 +212,7 @@ export function methodScope(m: Method, ix: Index, signatureOnly = false) {
 	const [directive = ''] = annotations;
 	const mode = compileSide(annotations.length <= 1 ? directive : '?');
 	const method: CallMethod = { name: m.name.text, ...mode, exported: ts[head].keyword === 'export', conditional: !!ix.context[from], byValue, ...(asynchronous && {asynchronous:true}),
+		...(defaults && { defaults }), ...(ix.context[from] && { compileMask: ix.context[from]!.mask }),
 		signature: signature(m.kind, ix, from + 2), ...(annotations.length && { explicitSide: mode.side, prospectiveSide:
 			annotations.length === 1 && /^(?:atclientatserver|наклиентенасервере)$/u.test(directive) ? 'both' : mode.side }),
 		...(ix.complete && availabilityPath(ix.context[from]?.availability) === 'non-mobile' && { availabilityGuard: nonMobileGuard }) };
@@ -240,17 +248,39 @@ export function createCallScopeIndex(model: BslModel, check: () => void) {
 
 export type CallScopeIndex = ReturnType<typeof createCallScopeIndex>;
 
-/** Common modules only need declarations, never their call graph or argument facts. */
-export type CommonMethodIndex = Pick<CallFacts, 'methods' | 'complete'>;
+/** Keep declarations and compact exported return values, never the provider's call graph. */
+export type CommonMethodIndex = Pick<CallFacts, 'methods' | 'complete'> & {
+	readResult?: (name: string, check: () => void) => ProviderResult | undefined;
+};
 export function commonMethodSnapshot(analysis: BslAnalysisResult, check: () => void): CommonMethodIndex | undefined {
 	if (analysis.status !== 'ready') { return undefined; }
 	const ix = indexModel(analysis.model, check), methods = new Map<string, CallMethod[]>();
+	const model = analysis.model;
+	let guards: ReturnType<typeof compilationConditions> | undefined;
+	const bodies = new Map<string, ProviderBody>(), moduleVars = new Set<string>();
+	let from = 0;
 	for (const body of analysis.model.bodies) {
 		if (body.kind !== 'procedure' && body.kind !== 'function') { continue; }
-		const m = methodScope(body as Method, ix, true).method, key = m.name.toLowerCase();
+		for (; from < body.headerStart.codeIndex; from++) {
+			check();
+			if (/^(?:перем|var)$/iu.test(ix.ts[from].text)) { variableNames(ix.ts, from, moduleVars, moduleVars); }
+		}
+		from = body.boundary.codeIndex + 1;
+		const scope = methodScope(body as Method, ix, true), m = scope.method, key = m.name.toLowerCase();
+		if (ix.complete && m.exported && m.signature?.kind === 'function') {
+			const candidate = providerBody(scope, ix, check);
+			if (candidate) { bodies.set(key, candidate); }
+		}
+		if (m.conditional) {
+			guards ??= compilationConditions(model, check);
+			const mask = guards.at(body.headerStart.codeIndex), client = guards.side('client'), server = guards.side('server');
+			m.compileMask = (mask & client ? 1 : 0) | (mask & server ? 2 : 0);
+			const certain = guards.guaranteed(body.headerStart.codeIndex);
+			m.guaranteedMask = ((certain & client) === client ? 1 : 0) | ((certain & server) === server ? 2 : 0);
+		}
 		methods.set(key, [...methods.get(key) ?? [], m]);
 	}
-	return { methods, complete: ix.complete };
+	return { methods, complete: ix.complete, ...(bodies.size && { readResult: providerReader(bodies, methods, moduleVars) }) };
 }
 
 export function commonMethodIndex(analysis: BslAnalysisResult, check: () => void): CallFacts['methods'] | undefined {
@@ -404,5 +434,5 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 		}
 	}
 	if (!complete) { for (const call of calls) { check(); delete call.platform; } }
-	return { complete, calls, methods };
+	return { complete, calls, methods, source: { model: analysis.model, caller, moduleVars: strictModuleVars } };
 }

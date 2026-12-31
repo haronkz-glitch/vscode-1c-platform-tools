@@ -455,8 +455,12 @@ export async function runTarget<T extends SelectedRule>(data: TargetData, rules:
 					const calls = await planCalls(plan.selection, async () => {
 						const analysis = await moduleAnalysis(moduleUri);
 						return getModuleCalls(analysis);
-					}, assertActive, target.form.own);
-					const common = createCommonLookup(ruleMetadata, readMethods);
+					}, assertActive, target.form.own, {
+						flow: () => getFlow(moduleCalls!.source!.model),
+						local: () => localFacts ??= createLocalValueFacts(getFlow(moduleCalls!.source!.model), false, assertTargetActive),
+						module: () => formModule ??= formModuleFacts(formBsl, assertTargetActive),
+					});
+					const common = createCommonLookup(ruleMetadata, readIndex, assertActive);
 					const dynamic = (calls.needsContext || plan.needsContext) && (await getModuleFacts(moduleUri)).dynamicAttributes === true;
 					const needsRead = selectionNeedsRead(calls.selection);
 					if (needsRead) { usedInputs.add('target'); }

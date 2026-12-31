@@ -34,7 +34,7 @@ export const needsFormCompatibility = (names: readonly string[]) =>
 	names.some(name => byName.get(name.toLowerCase())?.sincePatch !== undefined);
 
 /** Positive infinity = DontUse on a supported contemporary platform, not its product version. */
-function compatibilityPatch(mode?: string): number | undefined {
+export function compatibilityPatch(mode?: string): number | undefined {
 	// MD-Sparrow rev.1 can use the schema spelling or the Java enum constant spelling.
 	if (mode === 'DontUse' || mode === 'DONT_USE') { return Infinity; }
 	const m = /^(?:Version|VERSION_)(\d+)_(\d+)(?:_(\d+))?$/u.exec(mode ?? '');

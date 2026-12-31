@@ -226,6 +226,14 @@ export interface FormContextProjection {
 	readonly own: boolean;
 	readonly compatibilityMode?: string;
 }
+/** Additional evidence for internal resolution only. Never part of FormCallArgumentFact. */
+export interface FormCallProjection extends Omit<FormContextProjection, 'mainCertain'> {
+	readonly mainCertain?: boolean;
+	readonly items?: readonly Pick<FormRecord, 'name' | 'type'>[];
+	readonly commands?: readonly string[];
+	readonly parameters?: readonly FormRootAttribute[];
+	readonly handlers?: readonly string[];
+}
 
 export interface StructuralReply {
 	readonly section: Exclude<FormSection, 'bindings' | 'dataPaths' | 'contextAssignments' | 'callArguments' | 'dynamicListFields'>;
@@ -235,7 +243,7 @@ export interface StructuralReply {
 export interface FormPartsReply {
 	readonly parts: readonly (
 		| StructuralReply
-		| {readonly section:'callArguments';readonly projection?:Pick<FormContextProjection,'attributes'|'own'|'rootsComplete'|'compatibilityMode'>;readonly coverage:FormCoverage}
+		| {readonly section:'callArguments';readonly projection?:FormCallProjection;readonly coverage:FormCoverage}
 		| {readonly section:'dynamicListFields';readonly records:readonly FormDynamicListFact[];readonly coverage:FormCoverage}
 		| { readonly section: 'contextAssignments'; readonly projection?: FormContextProjection; readonly coverage: FormCoverage }
 		| {

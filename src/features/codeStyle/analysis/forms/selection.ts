@@ -41,6 +41,7 @@ export const projections:Readonly<Record<string,string>> = {
 	columnPropertyNames:'columnProperties',attributePropertyNames:'attributeProperties',dataPropertyNames:'dataProperties',
 };
 const enums: Readonly<Record<string, readonly string[] | undefined>> = {
+	callContext: ['main', 'mode', 'handlers'],
 	callerSides:['client','server','both','unknown'],calleeKinds:['formMethod','commonModule','other','unknown'],
 	transfers:['client-to-server-no-context','client-to-server-context','same-side','unknown'],
 	kinds: ['localCommand', 'action', 'event'],
@@ -70,7 +71,8 @@ export function normalizeFormSelection(x: unknown,internal=false): FormSelection
 				if (!objectMap(part.filter)) {
 					return bad();
 				}
-				keys(part.filter,internal && section==='callArguments'?[...formFilters.callArguments,'names']:formFilters[section]);
+				keys(part.filter,internal && section==='callArguments'
+					? [...formFilters.callArguments,'names','itemNames','parameterNames','commandNames','callContext'] : formFilters[section]);
 				filter = {};
 				for (const [key, value] of Object.entries(part.filter)) {
 					if (

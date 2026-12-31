@@ -2,6 +2,7 @@ import {
 	formFields,
 	type FormCoverage,
 	type FormRootAttribute,
+	type FormCallProjection,
 	type FormPartSelection,
 	type FormRecord,
 	type FormPartsReply,
@@ -14,6 +15,35 @@ import { checkCancellation } from '../../core/sourceError';
 import { typeDescription } from '../metadata/resolveTypes';
 import type { FormContentModel } from './formModel';
 import { objectMap, partNeedsRead } from './selection';
+
+export interface InternalCallFilter {
+	names?: readonly string[];
+	itemNames?: readonly string[];
+	commandNames?: readonly string[];
+	parameterNames?: readonly string[];
+	callContext?: readonly ('mode' | 'main' | 'handlers')[];
+}
+
+function callContext(model: FormContentModel, filter: InternalCallFilter | undefined, check: () => void) {
+	const select = (section: 'items' | 'commands' | 'parameters', names?: readonly string[]) => {
+		if (!names?.length || !model.complete(section)) { return; }
+		const wanted = new Set(names.map(n => n.toLowerCase()));
+		return model.records(section).filter(r => r.name && wanted.has(r.name.toLowerCase()));
+	};
+	let handlers: string[] | undefined;
+	if (filter?.callContext?.includes('handlers') && model.complete('events') && model.complete('commands') && model.complete('items')) {
+		handlers = [];
+		for (const b of model.bindingCandidates(check, ['event', 'action'])) {
+			if (b.referenceUnknown) { handlers = undefined; break; }
+			handlers.push(b.reference.toLowerCase());
+		}
+	}
+	const items = select('items', filter?.itemNames)?.map(({ name, type }) => ({ name, type }));
+	const commands = select('commands', filter?.commandNames)?.map(c => c.name!);
+	const parameters = select('parameters', filter?.parameterNames)?.map(r =>
+		({ name: r.name!, key: r.key, types: typeDescription(r.source.type) }));
+	return { ...(items && { items }), ...(commands && { commands }), ...(parameters && { parameters }), ...(handlers && { handlers }) };
+}
 
 function pass(
 	selection: FormPartSelection,
@@ -97,20 +127,23 @@ export function selectFormParts(
 			if(p.section==='dynamicListFields'){return dynamicListPart(model,p,sources,check);}
 			if (p.section === 'contextAssignments' || p.section==='callArguments') {
 				// The form remains in Data. Only selected roots and the independently selected main cross the port.
-				const wanted = new Set(((p.filter as {names?:readonly string[]}|undefined)?.names ?? []).map(n => n.toLowerCase()));
+				const filter = p.filter as InternalCallFilter | undefined;
+				const wanted = new Set((filter?.names ?? []).map(n => n.toLowerCase()));
+				const needsMain = p.section === 'contextAssignments' || filter?.callContext?.includes('main');
 				const attributes: FormRootAttribute[] = [], mains: FormRootAttribute[] = [];
 				for (const r of model.records('attributes')) {
 					check();
 					if (r.parentKey !== undefined || !r.name) { continue; }
-					const match = wanted.has(r.name.toLowerCase()), main = p.section==='contextAssignments' && r.source.main === true;
+					const match = wanted.has(r.name.toLowerCase()), main = needsMain && r.source.main === true;
 					if (!match && !main) { continue; }
 					const item = { key: r.key, name: r.name, types: typeDescription(r.source.type) };
 					if (match) { attributes.push(item); }
 					if (main) { mains.push(item); }
 				}
 				const rootsComplete = model.complete('attributes');
-				const projection = p.section==='callArguments'?{attributes,rootsComplete,own:model.own}:{ attributes, main: mains.length === 1 ? mains[0] : undefined,
-					mainCertain: rootsComplete && mains.length <= 1, rootsComplete, own: model.own };
+				const projection: FormCallProjection = { attributes, rootsComplete, own: model.own,
+					...(needsMain && { main: mains.length === 1 ? mains[0] : undefined, mainCertain: rootsComplete && mains.length <= 1 }),
+					...(p.section === 'callArguments' && callContext(model, filter, check)) };
 				// Internal names restrict the transfer, not the coverage of resolved assignment facts.
 				return { section: p.section, projection, coverage: coverage({ section: p.section }, rootsComplete, []) };
 			}
