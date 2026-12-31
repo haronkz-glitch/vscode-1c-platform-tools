@@ -6,7 +6,7 @@ const manifest = {
 	apiVersion: 3,
 	id: 'query-reuse-prepared-data',
 	version: '1.0.0',
-	minPlatformToolsVersion: '0.9.40-rev25',
+	minPlatformToolsVersion: '0.9.40-rev23',
 	requires: ['sdbl.packages', 'sdbl.unwrapGroups', 'checkCancellation'],
 	execution: 'worker',
 	title: 'Повторная выборка данных в пакетных запросах',
@@ -96,7 +96,7 @@ function potentialCandidates(pkg, cancel) {
 		cancel();
 		const candidate = candidateFor(instruction, cancel);
 		if (!candidate) { continue; }
-		const key = potentialKey(candidate.source);
+		const key = JSON.stringify([potentialKey(candidate.source), candidate.instruction.first.allowed]);
 		const group = groups.get(key);
 		if (group) { group.push(candidate); } else { groups.set(key, [candidate]); }
 	}

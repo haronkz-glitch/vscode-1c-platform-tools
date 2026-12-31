@@ -119,7 +119,7 @@ suite('Code Style #150: повторная выборка данных в пак
 			['зависимость от соединённого источника', packageOf(a, join.replace('A.Код = &Код', 'A.Код = B.Код')), true],
 			['уже подготовленная таблица', packageOf(prepared, readPrepared, readPrepared), false],
 			['виртуальная таблица', packageOf(virtual, virtual), false],
-			['разные РАЗРЕШЕННЫЕ', packageOf(a, b.replace('SELECT', 'SELECT ALLOWED')), true],
+			['разные РАЗРЕШЕННЫЕ', packageOf(a, b.replace('SELECT', 'SELECT ALLOWED')), false],
 			['ПЕРВЫЕ', packageOf(a, b.replace('SELECT', 'SELECT TOP 1')), false],
 			['ДЛЯ ИЗМЕНЕНИЯ', packageOf(a, b + ' FOR UPDATE'), false],
 			['ДОБАВИТЬ', packageOf(a, b.replace('FROM', 'ADD Подготовка FROM')), false],
