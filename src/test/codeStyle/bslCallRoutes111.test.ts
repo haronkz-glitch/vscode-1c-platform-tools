@@ -54,6 +54,9 @@ suite('Task 111: проверяемые стороны и прямой марш�
 		assert.deepEqual(a.reads,{flags:0,properties:0,form:0,methods:0,owner:0,members:0});
 		const adopted = fixture({kind:'form',own:false},{readFormContext:async()=>({projection:{own:false,rootsComplete:true,attributes:[]},dynamic:false})});
 		assert.equal((await adopted.run(text,selected)).records.length,0);
+		const direct = await fixture(form).run(caller('TypeOf(X);', '&AtClient'), {resolve: 'direct'});
+		assert.deepEqual(direct.records.map(r => [r.calleeKind, r.transfer]), [['unknown', 'unknown']]);
+		assert.equal(direct.complete, false);
 	});
 	test('A6: exact qualified client→server route only with safe root and exported server call', async () => {
 		const selection: BslCallsSelection = {resolve:'direct',filter:{callerSides:['client'],transfers:['client-to-server-no-context']}};

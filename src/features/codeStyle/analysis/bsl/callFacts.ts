@@ -357,10 +357,6 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 			const global = !dotted && !target?.length && !conditional && !method.conditional &&
 				!declared.has(lower(t)) && !params.has(lower(t)) && !moduleNames.has(lower(t)) && !bareWrites.has(lower(t)) &&
 				!['.', '['].includes(ts[close + 1]?.text) ? platformMethod(t.text) : undefined;
-			const platform: PlatformCall | undefined = global?.side === mode
-				? global.kind === 'queryBox' ? { kind: 'queryBox' } : { kind: 'functionalOption',
-					...(close === open + 2 && { optionName: metadataNameLiteral(ts[open + 1]) }) }
-				: undefined;
 			const byValue = target?.length === 1 && !target[0].conditional ? target[0].byValue : undefined;
 			const args: CallSite['args'][number][] = [];
 			let earlierCall = false, currentHasCall = false;
@@ -381,6 +377,17 @@ export function callFacts(analysis?: BslAnalysisResult, check: () => void = () =
 					}
 				}
 				index++; start = at + 1; earlierCall ||= currentHasCall; currentHasCall = false;
+			}
+			let platform: PlatformCall | undefined;
+			if (global && (mode === 'client' || mode === 'server') && (global.side === mode || global.side === 'both')) {
+				if (global.kind === 'functionalOption') {
+					platform = { kind: 'functionalOption', ...(close === open + 2 && { optionName: metadataNameLiteral(ts[open + 1]) }) };
+				} else if (global.kind === 'queryBox') {
+					platform = { kind: 'queryBox' };
+				} else if (index === 1 && args.length === 1 && !strictModuleVars.has(lower(t)) &&
+					methods.get(method.name.toLowerCase())?.length === 1) {
+					platform = { kind: global.kind };
+				}
 			}
 			const anchor = (receiver ?? t).range.start;
 			const strictShadow = shadowed || !!root && (bareWrites.has(root) || strictModuleVars.has(root));
